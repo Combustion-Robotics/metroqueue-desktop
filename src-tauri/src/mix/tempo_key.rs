@@ -116,16 +116,23 @@ pub async fn smart_order(
 
 /// Before every song: YouTube blocks who asks for too many, and refuses playback too then. Also
 /// before the first, which is often asked for just as playback starts.
-const PAUSE: Duration = Duration::from_secs(10);
+const PAUSE: Duration = Duration::from_secs(2);
+/// YouTube allows about 300 songs an hour without an account, and playback needs some of them.
+const MAX_FAST_SONGS: u32 = 150;
+const LONG_PAUSE: Duration = Duration::from_secs(15);
+/// After a song was started, for it to load.
+const PLAYBACK_PAUSE: Duration = Duration::from_secs(10);
 /// After this many failures in a row YouTube is probably refusing, and more would prolong that.
 const MAX_FAILURES: u32 = 3;
 const BLOCKED_PAUSE: Duration = Duration::from_secs(30 * 60);
 
-fn pause(failures_in_a_row: u32) -> Duration {
-    if failures_in_a_row < MAX_FAILURES {
-        PAUSE
-    } else {
+fn pause(failures_in_a_row: u32, fetched: u32) -> Duration {
+    if failures_in_a_row >= MAX_FAILURES {
         BLOCKED_PAUSE
+    } else if fetched >= MAX_FAST_SONGS {
+        LONG_PAUSE
+    } else {
+        PAUSE
     }
 }
 
@@ -151,10 +158,11 @@ struct Fetch {
     pending: Vec<SongItem>,
     running: bool,
     failures_in_a_row: u32,
+    fetched: u32,
 }
 
 static FETCH: Mutex<Fetch> =
-    Mutex::new(Fetch { pending: Vec::new(), running: false, failures_in_a_row: 0 });
+    Mutex::new(Fetch { pending: Vec::new(), running: false, failures_in_a_row: 0, fetched: 0 });
 
 /// Find the tempo and key of `songs`, one song at a time in the background. Each is announced with
 /// a `tempo-key` event.
@@ -183,18 +191,22 @@ pub fn request(state: &Arc<AppState>, songs: Vec<SongItem>) {
                 fetch.pending.remove(0)
             };
             if known(&state.db, &song.video_id).is_none() && !has_failed(&song.video_id) {
-                let failures = FETCH.lock().unwrap().failures_in_a_row;
-                tokio::time::sleep(pause(failures) - PAUSE).await;
-                // A song started meanwhile gets the pause to itself.
-                while unless_playing(|| state.generation(), tokio::time::sleep(PAUSE))
-                    .await
-                    .is_none()
-                {}
+                let (failures, fetched) = {
+                    let fetch = FETCH.lock().unwrap();
+                    (fetch.failures_in_a_row, fetch.fetched)
+                };
+                let sleep = |time| unless_playing(|| state.generation(), tokio::time::sleep(time));
+                tokio::time::sleep(pause(failures, fetched) - PAUSE).await;
+                if sleep(PAUSE).await.is_none() {
+                    while sleep(PLAYBACK_PAUSE).await.is_none() {}
+                }
                 let url = unless_playing(|| state.generation(), state.analysis_url(&song)).await;
                 let Some(url) = url else {
                     FETCH.lock().unwrap().pending.insert(0, song);
+                    while sleep(PLAYBACK_PAUSE).await.is_none() {}
                     continue;
                 };
+                FETCH.lock().unwrap().fetched += 1;
                 match url {
                     Ok(url) => {
                         let (st, id) = (state.clone(), song.video_id.clone());
@@ -267,7 +279,8 @@ mod tests {
 
     #[test]
     fn repeated_failures_pause_for_longer() {
-        assert_eq!([0, 2, 3, 4].map(pause), [PAUSE, PAUSE, BLOCKED_PAUSE, BLOCKED_PAUSE]);
+        assert_eq!([0, 2, 3, 4].map(|n| pause(n, 9)), [PAUSE, PAUSE, BLOCKED_PAUSE, BLOCKED_PAUSE]);
+        assert_eq!([149, 150].map(|n| pause(0, n)), [PAUSE, LONG_PAUSE]);
     }
 
     #[tokio::test]
