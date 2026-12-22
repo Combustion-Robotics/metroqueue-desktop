@@ -265,6 +265,7 @@ fn to_player(p: TransitionPlan) -> Transition {
         style: p.style,
         echo_delay: p.echo_delay_ms.map_or(0.375, |ms| ms as f64 / 1000.0),
         incoming_speed: p.incoming_speed,
+        curves: p.curves,
     }
 }
 

@@ -106,9 +106,17 @@ happened), `playTime` (long ms listened, default `0`).
 `style` (`"FADE"` default, `"FILTER"`, `"ECHO"`, `"RISE"`, `"CUT"`; unknown -> `"FADE"`),
 `durationMs` (default `5000`, clamped to `1000..16000`), `outgoingEndMs` (long?, default `null` =
 where the outgoing audio ends), `incomingStartMs` (long?, default `null` = skip silent intro),
-`tempoMatch` (default `true`), `updatedAt` (default `0`). Its key is
+`tempoMatch` (default `true`), `updatedAt` (default `0`), `curves` (`TransitionCurves?`, default
+`null` = the style's own shapes; added later in v1, older peers ignore it). Its key is
 **`fromId + "\n" + toId`** (a newline between the two ids); that is the key in
 `deleted.transitions`. At most 2000 are kept (the least recently changed are dropped).
+
+`TransitionCurves`: `outgoing` and `incoming`, each with `volume`, `low`, `mid`, `high` and `filter`
+(all optional, default flat at 1). Each of those is exactly three `{"t": 0..1, "v": 0..1}` points in
+order of time, linear in between and holding the first and last value outside. `t` runs over the
+overlap; `v` 1 is untouched, 0 is silent (volume), -26 dB (EQ bands: low shelf 200 Hz, peak 1 kHz,
+high shelf 4 kHz) or closed (filter: high-pass 20 Hz to 1.5 kHz on the outgoing song, low-pass 20 kHz
+to 400 Hz on the incoming one). The `ECHO` style still echoes with curves; the others add nothing.
 
 `Vibe` (as in `vibes.json`): `id`, `name`, `scene` (SceneSpec, see `ui/vibe/scene/SceneSpec.kt`),
 `music` (`VibeMusic`), `updatedAt` (default `0`). Key = `id`.
