@@ -2,7 +2,9 @@
 //! analyses Smart mix makes; songs without one are analysed in the background on request.
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use innertube::SongItem;
 use serde::Serialize;
@@ -112,12 +114,47 @@ pub async fn smart_order(
     result
 }
 
+/// Before every song: YouTube blocks who asks for too many, and refuses playback too then. Also
+/// before the first, which is often asked for just as playback starts.
+const PAUSE: Duration = Duration::from_secs(10);
+/// After this many failures in a row YouTube is probably refusing, and more would prolong that.
+const MAX_FAILURES: u32 = 3;
+const BLOCKED_PAUSE: Duration = Duration::from_secs(30 * 60);
+
+fn pause(failures_in_a_row: u32) -> Duration {
+    if failures_in_a_row < MAX_FAILURES {
+        PAUSE
+    } else {
+        BLOCKED_PAUSE
+    }
+}
+
+/// `work`, dropped with `None` when `generation` moves meanwhile: a song was started, and resolving
+/// it needs the same token and cipher locks.
+async fn unless_playing<T>(
+    generation: impl Fn() -> u64,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let before = generation();
+    let started = async {
+        while generation() == before {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        done = work => Some(done),
+        () = started => None,
+    }
+}
+
 struct Fetch {
     pending: Vec<SongItem>,
     running: bool,
+    failures_in_a_row: u32,
 }
 
-static FETCH: Mutex<Fetch> = Mutex::new(Fetch { pending: Vec::new(), running: false });
+static FETCH: Mutex<Fetch> =
+    Mutex::new(Fetch { pending: Vec::new(), running: false, failures_in_a_row: 0 });
 
 /// Find the tempo and key of `songs`, one song at a time in the background. Each is announced with
 /// a `tempo-key` event.
@@ -146,7 +183,19 @@ pub fn request(state: &Arc<AppState>, songs: Vec<SongItem>) {
                 fetch.pending.remove(0)
             };
             if known(&state.db, &song.video_id).is_none() && !has_failed(&song.video_id) {
-                match state.analysis_url(&song).await {
+                let failures = FETCH.lock().unwrap().failures_in_a_row;
+                tokio::time::sleep(pause(failures) - PAUSE).await;
+                // A song started meanwhile gets the pause to itself.
+                while unless_playing(|| state.generation(), tokio::time::sleep(PAUSE))
+                    .await
+                    .is_none()
+                {}
+                let url = unless_playing(|| state.generation(), state.analysis_url(&song)).await;
+                let Some(url) = url else {
+                    FETCH.lock().unwrap().pending.insert(0, song);
+                    continue;
+                };
+                match url {
                     Ok(url) => {
                         let (st, id) = (state.clone(), song.video_id.clone());
                         let work = tauri::async_runtime::spawn_blocking(move || {
@@ -157,6 +206,8 @@ pub fn request(state: &Arc<AppState>, songs: Vec<SongItem>) {
                             crate::audioproxy::unregister(&url);
                         });
                         let _ = work.await;
+                        FETCH.lock().unwrap().failures_in_a_row =
+                            if has_failed(&song.video_id) { failures + 1 } else { 0 };
                     }
                     // Offline or signed out: the others would fail too, so they wait for the next
                     // time they are asked for.
@@ -166,7 +217,10 @@ pub fn request(state: &Arc<AppState>, songs: Vec<SongItem>) {
                         fetch.running = false;
                         return;
                     }
-                    Err(_) => give_up(&song.video_id),
+                    Err(_) => {
+                        give_up(&song.video_id);
+                        FETCH.lock().unwrap().failures_in_a_row = failures + 1;
+                    }
                 }
             }
             if let Some(found) = known(&state.db, &song.video_id) {
@@ -209,6 +263,25 @@ mod tests {
         assert_eq!(TempoKey::of(&[end(123.6, 0.9, 0.1)]).label(), "124");
         assert_eq!(TempoKey::of(&[end(123.6, 0.1, 0.9)]).label(), "8A");
         assert_eq!(TempoKey::of(&[end(123.6, 0.1, 0.1)]).label(), "");
+    }
+
+    #[test]
+    fn repeated_failures_pause_for_longer() {
+        assert_eq!([0, 2, 3, 4].map(pause), [PAUSE, PAUSE, BLOCKED_PAUSE, BLOCKED_PAUSE]);
+    }
+
+    #[tokio::test]
+    async fn starting_a_song_drops_the_work() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let generation = AtomicU64::new(1);
+        let read = || generation.load(Ordering::SeqCst);
+        assert_eq!(unless_playing(read, async { 5 }).await, Some(5));
+        let play = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            generation.store(2, Ordering::SeqCst);
+        };
+        let (dropped, ()) = tokio::join!(unless_playing(read, std::future::pending::<()>()), play);
+        assert_eq!(dropped, None);
     }
 
     #[test]

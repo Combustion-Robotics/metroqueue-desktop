@@ -1039,11 +1039,10 @@
 			const items = sortedItems;
 			const result = await api.smartOrder(items);
 			if (pid !== id) return;
-			if (result.changed) {
-				const ordered = result.order.map((i) => items[i]);
-				await playInOrder(asItem(), ordered, isOnRepeat ? undefined : id);
-				if (isLocalList && editable) smartRows = ordered.flatMap((s) => s.set_video_id ?? []);
-			}
+			const ordered = result.order.map((i) => items[i]);
+			await playInOrder(asItem(), ordered, isOnRepeat ? undefined : id);
+			if (result.changed && isLocalList && editable)
+				smartRows = ordered.flatMap((s) => s.set_video_id ?? []);
 			if (whole) toast(smartReorderMessage(result));
 			else warnPartial('queued');
 		} catch (e) {

@@ -1331,7 +1331,7 @@
 		"smart_missing": "Reordered. {count} songs aren't analysed yet, so they're at the end",
 		"smart_missing_one": "Reordered. 1 song isn't analysed yet, so it's at the end",
 		"smart_unchanged": "These songs are already in the best order",
-		"smart_analysing": "Analysing these songs first. Try again in a few minutes",
+		"smart_analysing": "These songs aren't analysed yet, so the order is unchanged. Try again in a while",
 		"order_saved": "Order saved",
 		"could_not_play": "Could not play — try opening it instead",
 		"could_not_queue": "Could not queue that — try opening it instead",

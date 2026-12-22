@@ -4299,6 +4299,11 @@ impl AppState {
         self.play_tracks(items, Some(0), source_id, source_name, false, None).await;
     }
 
+    /// Moves whenever something else starts playing.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
     /// Where the mix analysis can read a song that isn't playing. `audioproxy::unregister` it after.
     pub(crate) async fn analysis_url(&self, song: &SongItem) -> Result<String, ResolveError> {
         let secs = parse_duration_ms(song.duration.as_deref()) / 1000;
