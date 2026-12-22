@@ -709,13 +709,14 @@ fn new_history(local: &HashSet<(String, i64)>, remote: &[Play]) -> Vec<Play> {
 /// The whitelist, with whether a value from the phone is valid for it. `null` (unset) always is.
 type Valid = fn(&Value) -> bool;
 
-const WHITELIST: [(&str, Valid); 11] = [
+const WHITELIST: [(&str, Valid); 12] = [
     ("crossfadeEnabled", Value::is_boolean),
     ("mixMode", |v| one_of(v, &["OFF", "CROSSFADE", "SMART"])),
     ("mixTransitionStyle", |v| one_of(v, &["AUTO", "FADE", "FILTER", "ECHO", "RISE", "CUT"])),
     ("crossfadeDurationFloat", |v| v.as_f64().is_some_and(|d| (1.0..=15.0).contains(&d))),
     ("crossfadeOnSkip", Value::is_boolean),
     ("crossfadeGapless", Value::is_boolean),
+    ("showTempoKey", Value::is_boolean),
     ("lyricsEffects", |v| one_of(v, &["FULL", "SUBTLE", "OFF"])),
     ("experimentalLyrics", Value::is_boolean),
     ("pureBlack", Value::is_boolean),
@@ -726,13 +727,14 @@ const WHITELIST: [(&str, Valid); 11] = [
 /// Whitelisted names this app has a setting for, and that setting's key. The rest are only kept
 /// and sent back. The theme ones are the UI's M3 colour settings (theme.svelte.ts); the seed is
 /// stored as the phone stores it, a signed ARGB int.
-const MAPPED: [(&str, &str); 9] = [
+const MAPPED: [(&str, &str); 10] = [
     ("crossfadeEnabled", "crossfade"),
     ("mixMode", "mix_mode"),
     ("mixTransitionStyle", "mix_style"),
     ("crossfadeDurationFloat", "crossfade_secs"),
     ("crossfadeOnSkip", "crossfade_on_skip"),
     ("crossfadeGapless", "crossfade_gapless"),
+    ("showTempoKey", "show_tempo_key"),
     ("pureBlack", "theme_pure_black"),
     ("dynamicTheme", "theme_dynamic"),
     ("selectedThemeColor", "theme_seed"),
@@ -747,8 +749,8 @@ fn read(db: &Db, name: &str) -> Option<Value> {
     let (_, key) = MAPPED.iter().find(|(n, _)| *n == name)?;
     let raw = db.get_setting(key);
     Some(match name {
-        "crossfadeEnabled" | "crossfadeOnSkip" | "crossfadeGapless" | "pureBlack"
-        | "dynamicTheme" => raw.map_or(Value::Null, |v| Value::Bool(v == "true")),
+        "crossfadeEnabled" | "crossfadeOnSkip" | "crossfadeGapless" | "showTempoKey"
+        | "pureBlack" | "dynamicTheme" => raw.map_or(Value::Null, |v| Value::Bool(v == "true")),
         "mixMode" | "mixTransitionStyle" => raw.map_or(Value::Null, Value::String),
         "selectedThemeColor" => {
             raw.and_then(|v| v.parse::<i32>().ok()).map_or(Value::Null, |v| json!(v))
@@ -1203,13 +1205,15 @@ mod tests {
             "mixMode": {"value": "SMART", "updatedAt": 40},
             "mixTransitionStyle": {"value": "ECHO", "updatedAt": 40},
             "crossfadeOnSkip": {"value": false, "updatedAt": 40},
-            "crossfadeGapless": {"value": true, "updatedAt": 40}
+            "crossfadeGapless": {"value": true, "updatedAt": 40},
+            "showTempoKey": {"value": true, "updatedAt": 40}
         }}));
         assert!(import_db(&d, &phone, 50).unwrap());
         assert_eq!(d.get_setting("mix_mode").as_deref(), Some("SMART"));
         assert_eq!(d.get_setting("mix_style").as_deref(), Some("ECHO"));
         assert_eq!(d.get_setting("crossfade_on_skip").as_deref(), Some("false"));
         assert_eq!(d.get_setting("crossfade_gapless").as_deref(), Some("true"));
+        assert_eq!(d.get_setting("show_tempo_key").as_deref(), Some("true"));
         let out = export_db(&d, 0, 60);
         assert_eq!(out.settings["mixMode"], Setting { value: json!("SMART"), updated_at: 40 });
         assert_eq!(out.settings["crossfadeOnSkip"].value, json!(false));

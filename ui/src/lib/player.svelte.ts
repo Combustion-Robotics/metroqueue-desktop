@@ -69,6 +69,8 @@ export const prefs = $state({
 	/** `autoplay`: the queue keeps going with similar songs. Switched from the queue panel as well
 	 *  as Settings, so both read it here. */
 	autoplay: true,
+	/** `show_tempo_key`: BPM and key in song rows (TempoKey.svelte). */
+	tempoKey: false,
 	/** The Scrobbling tab's on switch (`lastfm_config.enabled`). The track menu offers "Edit
 	 *  scrobble" only while it is on, so a user who paused scrobbling isn't shown it. */
 	scrobbling: true
@@ -1157,6 +1159,15 @@ export function playFrom(
 	return api.playPlaylist(items, start, sourceId, source.title, shuffle, continuation);
 }
 
+/** `playFrom` in exactly the order given, without shuffle (Smart Reorder). */
+export function playInOrder(source: BrowseItem, items: SongItem[], sourceId?: string) {
+	pl.noteRecent(personal, source);
+	pl.touchPick(personal, source.id);
+	savePersonal();
+	openPlayer();
+	return api.playInOrder(items, sourceId, source.title);
+}
+
 /**
  * "Play next" / "Add to queue" from any surface (song menus, card menus, page headers). One
  * implementation so the wording is the same everywhere. Guests get their toast from the session
@@ -1616,6 +1627,7 @@ export function initApp(mini = false): () => void {
 			// A phone sync may have changed the playlists on this machine.
 			refreshLocalPlaylists();
 			api.playlistIndex().then((map) => (savedIn.map = map), () => {});
+			api.getSettings().then((s) => (prefs.tempoKey = s.show_tempo_key === 'true'), () => {});
 		}),
 		api.onAuthChanged((a) => {
 			auth.account = a;
@@ -1673,6 +1685,7 @@ export function initApp(mini = false): () => void {
 			prefs.ambient = s.ambient_light === 'true';
 			prefs.discordRpc = s.discord_rpc === 'true';
 			prefs.autoplay = s.autoplay !== 'false';
+			prefs.tempoKey = s.show_tempo_key === 'true';
 			prefs.scrobbling = parseScrobbleConfig(s.lastfm_config).enabled;
 			// Half of what the app shows is YouTube's own text, and Rust asks for it in the language
 			// this setting holds (#274). It reads the setting at startup, before the SPA exists to

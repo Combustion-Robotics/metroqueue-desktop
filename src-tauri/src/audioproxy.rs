@@ -179,6 +179,16 @@ pub fn register(url: &str, headers: &HashMap<String, String>) -> Option<String> 
     Some(format!("http://127.0.0.1:{port}/{token}/a/{id}"))
 }
 
+/// Drop what [`register`] returned `url` for. Only for a stream nothing plays any more: many of them
+/// in a row (`mix::tempo_key`) would otherwise push the playing song's out.
+pub fn unregister(url: &str) {
+    let Some(mut r) = REGISTRY.get().and_then(|r| r.lock().ok()) else { return };
+    let id = url.rsplit('/').next().unwrap_or_default();
+    if r.map.remove(id).is_some() {
+        r.order.retain(|o| o != id);
+    }
+}
+
 /// `/<token>/a/<id>` to the registration id, once the token matches this launch's.
 fn id_from<'a>(path: &'a str, token: &str) -> Option<&'a str> {
     let (t, rest) = path.strip_prefix('/')?.split_once('/')?;

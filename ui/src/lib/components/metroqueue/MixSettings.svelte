@@ -4,7 +4,7 @@
 	import * as Segmented from '$lib/components/ui/segmented-button';
 	import { Slider } from '$lib/components/ui/slider';
 	import * as api from '$lib/api';
-	import { toast } from '$lib/player.svelte';
+	import { prefs, toast } from '$lib/player.svelte';
 	import { lt } from '$lib/lt.svelte';
 	import { t, type TranslationKey } from '$lib/i18n.svelte';
 
@@ -104,6 +104,14 @@
 		onCheckedChange={(on) => set('crossfade_gapless', String(on))}
 	/>{/snippet}
 
+{#snippet tempoKeySwitch()}<Switch
+		checked={settings.show_tempo_key === 'true'}
+		onCheckedChange={async (on) => {
+			await set('show_tempo_key', String(on));
+			prefs.tempoKey = settings.show_tempo_key === 'true';
+		}}
+	/>{/snippet}
+
 <section class={GROUP}>
 	<h3 class={LABEL}>{t('settings.sections.mix')}</h3>
 	<div data-settings-card class={CARD}>
@@ -128,5 +136,6 @@
 			{@render row(t('settings.mix.on_skip'), t('settings.mix.on_skip_desc'), skipSwitch)}
 			{@render row(t('settings.mix.gapless'), t('settings.mix.gapless_desc'), gaplessSwitch)}
 		{/if}
+		{@render row(t('settings.mix.tempo_key'), t('settings.mix.tempo_key_desc'), tempoKeySwitch)}
 	</div>
 </section>

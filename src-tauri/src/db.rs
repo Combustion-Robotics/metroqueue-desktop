@@ -1310,6 +1310,24 @@ impl Db {
         Ok(())
     }
 
+    /// Put the rows in the order of `rows` (row ids). Rows it doesn't name keep theirs, behind it.
+    pub fn order_local_playlist(&self, id: i64, rows: &[i64], now: i64) -> rusqlite::Result<()> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE local_playlist_tracks SET pos = pos + ?1 WHERE playlist_id = ?2",
+            rusqlite::params![rows.len() as i64 + 1, id],
+        )?;
+        for (pos, row) in rows.iter().enumerate() {
+            tx.execute(
+                "UPDATE local_playlist_tracks SET pos = ?1 WHERE playlist_id = ?2 AND id = ?3",
+                rusqlite::params![pos as i64, id, row],
+            )?;
+        }
+        tx.execute("UPDATE local_playlists SET updated_at = ?1 WHERE id = ?2", [now, id])?;
+        tx.commit()
+    }
+
     /// Drop rows by their row id. Scoped to the playlist, so a stale id from another list can
     /// never take out someone else's row.
     pub fn remove_local_playlist_tracks(
@@ -1828,6 +1846,19 @@ mod tests {
             rows.iter().map(|r| r.1.clone()).collect::<Vec<_>>(),
             vec![song("t1").1, song("t2").1, song("t3").1]
         );
+    }
+
+    #[test]
+    fn a_new_order_keeps_rows_it_does_not_name_at_the_end() {
+        let d = db();
+        let song = |v: &str| (v.to_string(), format!(r#"{{"video_id":"{v}"}}"#));
+        let a = d.create_local_playlist("Mix", 10).unwrap();
+        d.add_local_playlist_tracks(a, &[song("t1"), song("t2"), song("t3"), song("t4")], 20)
+            .unwrap();
+        let ids: Vec<i64> = d.local_playlist_tracks(a).iter().map(|r| r.0).collect();
+        d.order_local_playlist(a, &[ids[2], ids[0]], 21).unwrap();
+        let now: Vec<i64> = d.local_playlist_tracks(a).iter().map(|r| r.0).collect();
+        assert_eq!(now, [ids[2], ids[0], ids[1], ids[3]]);
     }
 
     #[test]
