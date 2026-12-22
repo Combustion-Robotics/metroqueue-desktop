@@ -8,6 +8,7 @@
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { Chip } from '$lib/components/ui/chip';
+	import * as Tabs from '$lib/components/ui/tabs';
 	import { Switch } from '$lib/components/ui/switch';
 	import * as api from '$lib/api';
 	import type { CustomTransition, MixAnalysis, SongItem, TransitionStyle } from '$lib/api';
@@ -25,6 +26,17 @@
 		type Edit,
 		type Timeline
 	} from '$lib/timeline';
+	import {
+		applyPreset,
+		curvesOf,
+		KINDS,
+		PRESETS,
+		presetOf,
+		TABS,
+		type CurveKind,
+		type CurveTab,
+		type TransitionCurves
+	} from '$lib/curves';
 	import TransitionTimeline from './TransitionTimeline.svelte';
 
 	let { from, to }: { from: SongItem; to: SongItem } = $props();
@@ -40,8 +52,13 @@
 		durationMs: null as number | null,
 		endMs: null as number | null,
 		startMs: null as number | null,
-		tempoMatch: true
+		tempoMatch: true,
+		curves: null as TransitionCurves | null
 	});
+	let curveTab = $state<CurveTab>('volume');
+	/** The EQ band on the timeline. */
+	let band = $state<CurveKind>('low');
+	let customizing = $state(false);
 	let snap = $state(true);
 	let analysing = $state({ tail: true, head: true });
 	let confirmDiscard = $state(false);
@@ -52,13 +69,17 @@
 		durationMs: saved?.durationMs ?? null,
 		endMs: saved?.outgoingEndMs ?? null,
 		startMs: saved?.incomingStartMs ?? null,
-		tempoMatch: saved?.tempoMatch ?? true
+		tempoMatch: saved?.tempoMatch ?? true,
+		curves: saved?.curves ?? null
 	});
 	const dirty = $derived(
 		!!info && JSON.stringify(edits) !== JSON.stringify(editsOf(info.saved))
 	);
 	const style = $derived(edits.style ?? info?.auto.style ?? 'FADE');
 	const cut = $derived(style === 'CUT');
+	const curves = $derived(edits.curves ?? curvesOf(style));
+	const curveKind = $derived(curveTab === 'eq' ? band : KINDS[curveTab][0]);
+	const preset = $derived(presetOf(curveTab, curves));
 	const durationMs = $derived(edits.durationMs ?? info?.auto.durationMs ?? 0);
 
 	const model = $derived.by((): Timeline | null => {
@@ -84,7 +105,8 @@
 		durationMs,
 		outgoingEndMs: edits.endMs,
 		incomingStartMs: edits.startMs,
-		tempoMatch: edits.tempoMatch
+		tempoMatch: edits.tempoMatch,
+		curves: $state.snapshot(edits.curves)
 	});
 
 	// --- loading --------------------------------------------------------------------------------------
@@ -160,6 +182,16 @@
 
 	function edit(e: Edit) {
 		Object.assign(edits, e);
+	}
+	/** A style brings its own shapes. */
+	function pickStyle(s: TransitionStyle | null) {
+		edits.style = s;
+		edits.curves = null;
+	}
+	/** Curves belong to a style, so one still on automatic is settled. */
+	function changeCurves(c: TransitionCurves) {
+		edits.style = style;
+		edits.curves = c;
 	}
 
 	// --- playhead -------------------------------------------------------------------------------------
@@ -336,6 +368,11 @@
 							{style}
 							{snap}
 							{playheadMs}
+							{curves}
+							{curveKind}
+							ownCurves={edits.curves !== null}
+							customizing={customizing && !cut}
+							oncurves={changeCurves}
 							tailStatus={laneStatus(info.tail, analysing.tail)}
 							headStatus={laneStatus(info.head, analysing.head)}
 							onedit={edit}
@@ -350,6 +387,48 @@
 						<span class="rounded-full bg-on-surface/6 px-2.5 py-1 text-on-surface-variant">{detail}</span>
 					{/each}
 				</div>
+
+				{#if model && !cut}
+					<div class="flex flex-col gap-2">
+						<Tabs.Root bind:value={curveTab}>
+							<Tabs.List>
+								{#each TABS as tab (tab)}
+									<Tabs.Trigger value={tab}>{t(`transition.curve_${tab}` as TranslationKey)}</Tabs.Trigger>
+								{/each}
+							</Tabs.List>
+						</Tabs.Root>
+						<div class="flex flex-wrap gap-2">
+							{#each PRESETS[curveTab] as p (p.id)}
+								<Chip
+									selected={preset === p.id}
+									onclick={() => changeCurves(applyPreset(curveTab, p.id, curves))}
+								>
+									{t(`transition.preset_${p.id}` as TranslationKey)}
+								</Chip>
+							{/each}
+							<Button
+								variant={customizing ? 'default' : 'outline'}
+								size="sm"
+								aria-pressed={customizing}
+								onclick={() => (customizing = !customizing)}
+							>
+								{t('transition.customize')}
+							</Button>
+						</div>
+						{#if curveTab === 'eq'}
+							<div class="flex flex-wrap gap-2">
+								{#each KINDS.eq as kind (kind)}
+									<Chip selected={band === kind} onclick={() => (band = kind)}>
+										{t(`transition.curve_${kind}` as TranslationKey)}
+									</Chip>
+								{/each}
+							</div>
+						{/if}
+						{#if customizing}
+							<p class="text-xs text-muted-foreground">{t('transition.curve_hint')}</p>
+						{/if}
+					</div>
+				{/if}
 
 				{#if model}
 					{@const m = model}
@@ -380,14 +459,14 @@
 				<div>
 					<h3 class="mb-2 text-label-lg text-primary">{t('settings.mix.style')}</h3>
 					<div class="flex flex-wrap gap-2">
-						<Chip selected={edits.style === null} onclick={() => (edits.style = null)}>
+						<Chip selected={edits.style === null} onclick={() => pickStyle(null)}>
 							{t('transition.auto')}{info.auto.style ? ` · ${styleName(info.auto.style)}` : ''}
 						</Chip>
 						{#each STYLES as s (s)}
 							<Chip
 								selected={edits.style === s}
 								title={t(`settings.mix.style_${s.toLowerCase()}_desc` as TranslationKey)}
-								onclick={() => (edits.style = s)}
+								onclick={() => pickStyle(s)}
 							>
 								{styleName(s)}
 							</Chip>
