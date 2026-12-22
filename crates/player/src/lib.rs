@@ -1046,7 +1046,11 @@ fn decode_to(
 fn fx_graph(fx: Fx) -> Option<String> {
     let graph = match (fx.style, fx.outgoing) {
         (Style::Filter, true) => "highpass@sweep=f=40:width_type=q:width=0.9".to_owned(),
-        (Style::Filter, false) => "lowpass@sweep=f=400:width_type=q:width=0.7071".to_owned(),
+        // The incoming bass is held back until halfway, when the outgoing bass has gone: a bass
+        // swap, so only one bassline plays at a time.
+        (Style::Filter, false) => "lowpass@sweep=f=400:width_type=q:width=0.7071,\
+            highpass@bass=f=200:width_type=q:width=0.7071"
+            .to_owned(),
         (Style::Rise, true) => "highpass@sweep=f=40:width_type=q:width=1,volume@gain=1".to_owned(),
         (Style::Rise, false) => "highpass@sweep=f=250:width_type=q:width=0.7071".to_owned(),
         // Feedback 0.5 unrolled into four taps; the dry level before it also feeds the repeats,
@@ -1080,13 +1084,10 @@ fn fx_commands(
         (Style::Filter, true) => {
             vec![("highpass@sweep", "f", sweep(40.0, 1_500.0, progress.powf(0.6)))]
         }
-        (Style::Filter, false) => {
-            vec![(
-                "lowpass@sweep",
-                "f",
-                sweep(400.0, 20_000.0, (progress / 0.9).min(1.0).powf(1.5)),
-            )]
-        }
+        (Style::Filter, false) => vec![
+            ("lowpass@sweep", "f", sweep(400.0, 20_000.0, (progress / 0.9).min(1.0).powf(1.5))),
+            ("highpass@bass", "f", sweep(200.0, 20.0, ramp(0.45, 0.55))),
+        ],
         (Style::Rise, true) => vec![
             ("highpass@sweep", "f", sweep(40.0, 1_000.0, progress)),
             ("volume@gain", "volume", 1.0 + 0.2589 * ramp(0.0, 0.8)),

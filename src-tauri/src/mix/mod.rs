@@ -85,7 +85,14 @@ pub fn enqueue(
     let track_ms = track_ms(from, duration_secs);
     let (tail, head) =
         (cached(&state.db, &from.video_id, TAIL), cached(&state.db, &to.video_id, HEAD));
-    player.set_transition(plan(state, &s, custom.as_ref(), track_ms, tail.as_ref(), head.as_ref()));
+    player.set_transition(plan(
+        state,
+        &s,
+        custom.as_ref(),
+        &Pair { from, to, track_ms },
+        tail.as_ref(),
+        head.as_ref(),
+    ));
     if (s.mode == Mode::Smart || custom.is_some()) && (tail.is_none() || head.is_none()) {
         // The deck being heard is `from`'s; asked now, before a gapless advance could change it.
         let from_url = player.current_path();
@@ -141,28 +148,77 @@ fn track_ms(from: &SongItem, duration_secs: f64) -> i64 {
     }
 }
 
+/// The songs a plan is for.
+struct Pair<'a> {
+    from: &'a SongItem,
+    to: &'a SongItem,
+    track_ms: i64,
+}
+
+/// Why Smart mix played a plain crossfade instead of a plan of its own (MetroQueue's
+/// `SmartMixFallback`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fallback {
+    /// The end of the playing song isn't analysed yet.
+    NotAnalysedYet,
+    /// The end of the playing song couldn't be decoded or analysed this session.
+    NotAnalysable,
+    /// The analysis came too late for any overlap to be left.
+    TooLate,
+}
+
+/// A plan made after its start has passed (the analysis came late) starts a moment from now,
+/// ending where it would have, instead of at once.
+const LATE_LEAD_MS: i64 = 1_000;
+
 fn plan(
     state: &AppState,
     s: &Settings,
     custom: Option<&crate::mqsync::Transition>,
-    track_ms: i64,
+    pair: &Pair,
     tail: Option<&MixAnalysis>,
     head: Option<&MixAnalysis>,
 ) -> Option<Transition> {
+    let track_ms = pair.track_ms;
     // Never on top of the user's own tempo or pitch.
     let (speed, semitones, _) = state.player.playback_params();
     let nudge = speed == 1.0 && semitones == 0;
+    let earliest_ms = (state.current_position() * 1000.0) as i64 + LATE_LEAD_MS;
+    let beat_ms = tail.filter(|t| t.has_confident_tempo()).map_or(0.0, MixAnalysis::beat_ms);
+    let mut fallback = None;
     if let Some(p) = custom.and_then(|c| planner::custom(c, track_ms, tail, head, nudge)) {
-        return Some(to_player(p));
-    }
-    if s.mode == Mode::Smart {
-        let smart =
-            tail.and_then(|t| planner::smart_mix(t, head, track_ms, s.duration_ms, s.style, nudge));
-        if let Some((p, reason)) = smart {
-            tracing::info!(?reason, start = p.start_position_ms, ms = p.duration_ms, "smart mix");
-            return Some(to_player(p));
+        match p.starting_no_earlier_than(earliest_ms, beat_ms) {
+            Some(p) => {
+                log_plan(pair, "custom", &p, None);
+                return Some(to_player(p));
+            }
+            None => fallback = Some(Fallback::TooLate),
         }
     }
+    if s.mode == Mode::Smart && fallback.is_none() {
+        let smart =
+            tail.and_then(|t| planner::smart_mix(t, head, track_ms, s.duration_ms, s.style, nudge));
+        fallback = match smart {
+            Some((p, reason)) => match p.starting_no_earlier_than(earliest_ms, beat_ms) {
+                Some(p) => {
+                    log_plan(pair, "smart", &p, Some(reason));
+                    return Some(to_player(p));
+                }
+                None => Some(Fallback::TooLate),
+            },
+            None if tail.is_some() => Some(Fallback::TooLate),
+            None if failed(&pair.from.video_id, TAIL) => Some(Fallback::NotAnalysable),
+            None => Some(Fallback::NotAnalysedYet),
+        };
+    }
+    tracing::info!(
+        target: "transition_log",
+        from = %pair.from.video_id,
+        to = %pair.to.video_id,
+        source = if s.mode == Mode::Smart { "smart" } else { "crossfade" },
+        ?fallback,
+        "crossfade"
+    );
     // Crossfade, or Smart mix before the analysis: the configured style over the configured
     // length (a cut switches right at the end). A plain fade is the player's own crossfade.
     let style = s.style.unwrap_or_default();
@@ -171,6 +227,28 @@ fn plan(
         style,
         ..Transition::default()
     })
+}
+
+/// One line per plan, under the `transition_log` target, to see how often Smart mix falls back
+/// and why.
+fn log_plan(
+    pair: &Pair,
+    source: &str,
+    p: &TransitionPlan,
+    reason: Option<planner::SmartMixReason>,
+) {
+    tracing::info!(
+        target: "transition_log",
+        from = %pair.from.video_id,
+        to = %pair.to.video_id,
+        source,
+        style = ?p.style,
+        start = p.start_position_ms,
+        ms = p.duration_ms,
+        speed = p.incoming_speed,
+        ?reason,
+        "planned"
+    );
 }
 
 fn to_player(p: TransitionPlan) -> Transition {
@@ -227,18 +305,20 @@ fn analyse_and_replan(
             &state,
             &s,
             custom.as_ref(),
-            track_ms,
+            &Pair { from: &from, to: &to, track_ms },
             tail.as_ref(),
             head.as_ref(),
         ));
     });
 }
 
+fn failed(video_id: &str, region: i64) -> bool {
+    FAILED.lock().unwrap().as_ref().is_some_and(|f| f.contains(&(video_id.to_owned(), region)))
+}
+
 fn ensure(state: &AppState, video_id: &str, region: i64, url: &str) {
     let key = (video_id.to_owned(), region);
-    if state.db.get_mix_analysis(video_id, region).is_some()
-        || FAILED.lock().unwrap().as_ref().is_some_and(|f| f.contains(&key))
-    {
+    if state.db.get_mix_analysis(video_id, region).is_some() || failed(video_id, region) {
         return;
     }
     let analysis = match state.player.decode(url, region == TAIL, REGION_SECS, ANALYSIS_RATE) {
