@@ -2778,6 +2778,65 @@ impl AppState {
         Some((q.items.get(q.current)?.video_id.clone(), next, q.duration))
     }
 
+    /// The transition from `from_id` into `to_id` was edited: prime the lookahead again when it is
+    /// the one waiting, so the edit plays this time already.
+    pub(crate) async fn transition_changed(
+        self: &std::sync::Arc<Self>,
+        from_id: &str,
+        to_id: &str,
+    ) {
+        {
+            let mut q = self.queue.lock().await;
+            let is = |i: Option<usize>, id: &str| {
+                i.and_then(|i| q.items.get(i)).is_some_and(|s| s.video_id == id)
+            };
+            if !is(Some(q.current), from_id) || !is(q.lookahead_loaded, to_id) {
+                return;
+            }
+            q.lookahead_loaded = None;
+            let _ = self.player.clear_playlist();
+        }
+        self.prime_lookahead(self.generation.load(Ordering::SeqCst)).await;
+    }
+
+    /// Plays `to_id` after `from_id` in the queue (the copy nearest the playing track), from
+    /// `start` seconds into the first. False when they aren't neighbours there, or repeat-one keeps
+    /// the first from ending.
+    pub(crate) async fn play_pair(
+        self: &std::sync::Arc<Self>,
+        from_id: &str,
+        to_id: &str,
+        start: f64,
+    ) -> bool {
+        let index = {
+            let q = self.queue.lock().await;
+            if q.repeat == RepeatMode::One {
+                return false;
+            }
+            q.items
+                .windows(2)
+                .enumerate()
+                .filter(|(_, w)| w[0].video_id == from_id && w[1].video_id == to_id)
+                .map(|(i, _)| i)
+                .min_by_key(|i| i.abs_diff(q.current))
+        };
+        let Some(index) = index else { return false };
+        self.play_index_at(index, Some(start)).await;
+        true
+    }
+
+    /// Where mpv reads a song from, resolved like for playback (and cached for it).
+    pub(crate) async fn stream_url(&self, song: &SongItem) -> Option<String> {
+        let secs = parse_duration_ms(song.duration.as_deref()) / 1000;
+        match self.resolve(&song.video_id, song.is_upload, secs).await {
+            Ok(data) => Some(mpv_url(&data)),
+            Err(e) => {
+                tracing::warn!(video_id = %song.video_id, error = %e, "transition editor: resolve failed");
+                None
+            }
+        }
+    }
+
     /// Advance/rewind the queue (OS "next"/"previous" keys + the UI's skip buttons). `play_index`
     /// itself no-ops for guests.
     pub async fn next_in_queue(self: &std::sync::Arc<Self>) {

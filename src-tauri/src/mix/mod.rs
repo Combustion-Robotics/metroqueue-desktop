@@ -9,6 +9,7 @@
 //! `crossfade_gapless`.
 
 mod analyzer;
+pub mod editor;
 mod planner;
 
 use std::collections::HashSet;
@@ -24,6 +25,8 @@ use planner::{manual_skip, MixAnalysis, TransitionPlan};
 
 /// Analysed at both ends of a song, as MetroQueue does.
 const REGION_SECS: f64 = 30.0;
+/// Length of the start and end of a song kept as a waveform.
+const WAVEFORM_SECS: f64 = 45.0;
 /// MetroQueue's analysis rate: enough for the key's lowest notes, cheap for the rest.
 const ANALYSIS_RATE: u32 = 11_025;
 const HEAD: i64 = 0;
@@ -82,9 +85,9 @@ pub fn enqueue(
         return player.enqueue_gapless(url);
     }
     player.enqueue(url)?;
-    let track_ms = track_ms(from, duration_secs);
     let (tail, head) =
         (cached(&state.db, &from.video_id, TAIL), cached(&state.db, &to.video_id, HEAD));
+    let track_ms = track_ms(from, duration_secs, tail.as_ref());
     player.set_transition(plan(
         state,
         &s,
@@ -139,13 +142,16 @@ fn same_album(from: &SongItem, to: &SongItem) -> bool {
     }
 }
 
-/// mpv's length when it has reported one, the metadata's before.
-fn track_ms(from: &SongItem, duration_secs: f64) -> i64 {
+/// mpv's length when it has reported one; before that the analysis's, unless it is of another
+/// version of the song, else the metadata's, which is only to the second.
+fn track_ms(from: &SongItem, duration_secs: f64, tail: Option<&MixAnalysis>) -> i64 {
     if duration_secs > 1.0 {
-        (duration_secs * 1000.0) as i64
-    } else {
-        parse_duration_ms(from.duration.as_deref())
+        return (duration_secs * 1000.0) as i64;
     }
+    let metadata_ms = parse_duration_ms(from.duration.as_deref());
+    tail.map(|t| t.track_duration_ms)
+        .filter(|ms| metadata_ms == 0 || (ms - metadata_ms).abs() <= planner::DURATION_TOLERANCE_MS)
+        .unwrap_or(metadata_ms)
 }
 
 /// The songs a plan is for.
@@ -300,7 +306,7 @@ fn analyse_and_replan(
         let custom = custom_transition(&state, &from, &to);
         let tail = cached(&state.db, &from.video_id, TAIL);
         let head = cached(&state.db, &to.video_id, HEAD);
-        let track_ms = track_ms(&from, duration);
+        let track_ms = track_ms(&from, duration, tail.as_ref());
         state.player.set_transition(plan(
             &state,
             &s,
@@ -317,17 +323,17 @@ fn failed(video_id: &str, region: i64) -> bool {
 }
 
 fn ensure(state: &AppState, video_id: &str, region: i64, url: &str) {
-    let key = (video_id.to_owned(), region);
-    if state.db.get_mix_analysis(video_id, region).is_some() || failed(video_id, region) {
-        return;
+    if state.db.get_mix_analysis(video_id, region).is_none() && !failed(video_id, region) {
+        analyse(state, video_id, region, url);
     }
-    let analysis = match state.player.decode(url, region == TAIL, REGION_SECS, ANALYSIS_RATE) {
-        Ok(pcm) => analyzer::analyze(
-            &pcm.samples,
-            pcm.rate as usize,
-            (pcm.start * 1000.0).round() as i64,
-            (pcm.duration * 1000.0).round() as i64,
-        ),
+}
+
+/// Decodes and analyses one end of a song and stores the result. Blocking; call with
+/// [`ANALYSING`] held.
+fn analyse(state: &AppState, video_id: &str, region: i64, url: &str) {
+    let key = (video_id.to_owned(), region);
+    let analysis = match state.player.decode(url, region == TAIL, WAVEFORM_SECS, ANALYSIS_RATE) {
+        Ok(pcm) => analyse_pcm(&pcm, region),
         Err(e) => {
             tracing::warn!(video_id, region, error = %e, "mix analysis: decode failed");
             None
@@ -339,6 +345,22 @@ fn ensure(state: &AppState, video_id: &str, region: i64, url: &str) {
             FAILED.lock().unwrap().get_or_insert_with(HashSet::new).insert(key);
         }
     }
+}
+
+/// Analyses the [`REGION_SECS`] at the start or end of `pcm`; the waveform covers all of it.
+fn analyse_pcm(pcm: &player::Pcm, region: i64) -> Option<MixAnalysis> {
+    let rate = pcm.rate as usize;
+    let at = |secs: f64| ((secs * rate as f64).max(0.0) as usize).min(pcm.samples.len());
+    let range = if region == TAIL {
+        at(pcm.duration - REGION_SECS - pcm.start)..pcm.samples.len()
+    } else {
+        0..at(REGION_SECS)
+    };
+    let ms = |secs: f64| (secs * 1000.0).round() as i64;
+    let start = pcm.start + range.start as f64 / rate as f64;
+    let mut analysis = analyzer::analyze(&pcm.samples[range], rate, ms(start), ms(pcm.duration))?;
+    analysis.waveform = Some(analyzer::waveform(&pcm.samples, rate, ms(pcm.start)));
+    Some(analysis)
 }
 
 #[cfg(test)]
@@ -364,6 +386,37 @@ mod tests {
         assert_eq!((s.mode, s.style, s.duration_ms), (Mode::Crossfade, None, 15_000));
         db.set_setting("mix_style", "ECHO");
         assert_eq!(settings(&db).style, Some(Style::Echo));
+    }
+
+    #[test]
+    fn the_waveform_reaches_past_the_analysed_region() {
+        let rate = 11_025;
+        // The last 45 s of a 100 s song.
+        let samples = (0..45 * rate).map(|i| (i as f32 * 0.3).sin() * 0.5).collect();
+        let pcm = player::Pcm { samples, rate, start: 55.0, duration: 100.0 };
+        let tail = analyse_pcm(&pcm, TAIL).unwrap();
+        assert_eq!((tail.region_start_ms, tail.region_end_ms), (70_000, 100_000));
+        assert_eq!(tail.waveform.unwrap().start_ms, 55_000);
+        let pcm = player::Pcm { start: 0.0, ..pcm };
+        let head = analyse_pcm(&pcm, HEAD).unwrap();
+        assert_eq!((head.region_start_ms, head.region_end_ms), (0, 30_000));
+    }
+
+    #[test]
+    fn track_length_falls_back_to_the_analysis_then_the_metadata() {
+        let song = SongItem { duration: Some("3:20".into()), ..SongItem::default() };
+        let pcm = |duration| player::Pcm {
+            samples: vec![0.5; 11_025 * 10],
+            rate: 11_025,
+            start: duration - 10.0,
+            duration,
+        };
+        let tail = analyse_pcm(&pcm(200.7), TAIL).unwrap();
+        assert_eq!(track_ms(&song, 200.4, Some(&tail)), 200_400);
+        assert_eq!(track_ms(&song, 0.0, Some(&tail)), 200_700);
+        assert_eq!(track_ms(&song, 0.0, None), 200_000);
+        let other = analyse_pcm(&pcm(260.0), TAIL).unwrap();
+        assert_eq!(track_ms(&song, 0.0, Some(&other)), 200_000);
     }
 
     #[test]

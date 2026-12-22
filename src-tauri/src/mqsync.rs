@@ -101,6 +101,15 @@ impl Transition {
     pub fn key(&self) -> String {
         format!("{}\n{}", self.from_id, self.to_id)
     }
+
+    /// Within what both apps play: an unknown style fades, the length is 1 to 16 s.
+    fn sanitized(mut self) -> Self {
+        self.duration_ms = self.duration_ms.clamp(1000, 16000);
+        if !["FADE", "FILTER", "ECHO", "RISE", "CUT"].contains(&self.style.as_str()) {
+            self.style = fade();
+        }
+        self
+    }
 }
 
 fn fade() -> String {
@@ -231,6 +240,17 @@ pub fn transitions(app: &AppHandle) -> Vec<Transition> {
     load(&db(app), TRANSITIONS_KEY)
 }
 
+/// Saves a custom transition made or edited here, stamped now so the phone takes it on the next
+/// sync.
+pub fn save_transition(app: &AppHandle, transition: Transition) {
+    save_transition_db(&db(app), transition, now_ms());
+}
+
+/// Deletes a custom transition, leaving a tombstone so the phone deletes its copy too.
+pub fn delete_transition(app: &AppHandle, from_id: &str, to_id: &str) {
+    delete_transition_db(&db(app), from_id, to_id, now_ms());
+}
+
 /// The custom vibes, as MetroQueue stores them (`Vibe` JSON).
 #[tauri::command]
 pub fn mq_vibes(app: AppHandle) -> Vec<Value> {
@@ -258,6 +278,29 @@ pub fn local_playlist_deleted(db: &Db, key: i64) {
         store.deleted = cap(store.deleted);
         save(db, PLAYLISTS_KEY, &store);
     }
+}
+
+fn save_transition_db(db: &Db, transition: Transition, now: i64) {
+    let _guard = LOCK.lock().unwrap();
+    let mut all: Vec<Transition> = load(db, TRANSITIONS_KEY);
+    all.retain(|t| t.key() != transition.key());
+    all.insert(0, Transition { updated_at: now, ..transition.sanitized() });
+    all.truncate(MAX_TRANSITIONS);
+    save(db, TRANSITIONS_KEY, &all);
+}
+
+fn delete_transition_db(db: &Db, from_id: &str, to_id: &str, now: i64) {
+    let _guard = LOCK.lock().unwrap();
+    let mut all: Vec<Transition> = load(db, TRANSITIONS_KEY);
+    let Some(at) = all.iter().position(|t| t.from_id == from_id && t.to_id == to_id) else {
+        return;
+    };
+    let key = all.remove(at).key();
+    save(db, TRANSITIONS_KEY, &all);
+    let mut tombstones: Tombstones = load(db, DELETED_KEY);
+    tombstones.transitions.insert(key, now);
+    tombstones.transitions = cap(tombstones.transitions);
+    save(db, DELETED_KEY, &tombstones);
 }
 
 fn save_vibe(db: &Db, mut vibe: Value, now: i64) -> anyhow::Result<()> {
@@ -364,11 +407,7 @@ fn import_db(db: &Db, state: &SyncState, now: i64) -> anyhow::Result<bool> {
             .iter()
             .filter(|t| !t.from_id.trim().is_empty() && !t.to_id.trim().is_empty())
             .map(|t| {
-                let mut t = t.clone();
-                t.duration_ms = t.duration_ms.clamp(1000, 16000);
-                if !["FADE", "FILTER", "ECHO", "RISE", "CUT"].contains(&t.style.as_str()) {
-                    t.style = fade();
-                }
+                let t = t.clone().sanitized();
                 (t.key(), t)
             })
             .collect();
@@ -1120,6 +1159,28 @@ mod tests {
             ]
         );
         assert_eq!(out.deleted.vibes, times(&[("custom_1", 5), ("custom_gone", 4)]));
+    }
+
+    #[test]
+    fn transitions_saved_and_deleted_here_sync_back() {
+        let d = db();
+        let t: Transition =
+            serde_json::from_value(json!({"fromId": "a", "toId": "b", "durationMs": 99_000}))
+                .unwrap();
+        save_transition_db(&d, t.clone(), 10);
+        save_transition_db(&d, Transition { style: "RISE".into(), ..t }, 20);
+        let out = export_db(&d, 0, 30).transitions;
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            (out[0].style.as_str(), out[0].duration_ms, out[0].updated_at),
+            ("RISE", 16_000, 20)
+        );
+        delete_transition_db(&d, "a", "b", 40);
+        // Not one that was never there: its tombstone would delete a phone's newer copy.
+        delete_transition_db(&d, "x", "y", 40);
+        let out = export_db(&d, 0, 50);
+        assert!(out.transitions.is_empty());
+        assert_eq!(out.deleted.transitions, times(&[("a\nb", 40)]));
     }
 
     #[test]

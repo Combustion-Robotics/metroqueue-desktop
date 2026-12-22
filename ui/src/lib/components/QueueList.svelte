@@ -5,7 +5,7 @@
 	import { fade, fly } from 'svelte/transition';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { HugeiconsIcon } from '@hugeicons/svelte';
-	import { ArrowTurnBackwardIcon, InfinityIcon } from '@hugeicons/core-free-icons';
+	import { ArrowTurnBackwardIcon, BlendIcon, InfinityIcon } from '@hugeicons/core-free-icons';
 	import TrackRow from '$lib/components/TrackRow.svelte';
 	import NowPlayingPill from '$lib/components/NowPlayingPill.svelte';
 	import { Button } from '$lib/components/ui/button';
@@ -22,7 +22,7 @@
 	import { blockWindows, fullWindow, type RowWindow } from '$lib/rows';
 	import { rowScroller } from '$lib/rows.svelte';
 	import { dragScroll, QUEUE_ROW_MIME } from '$lib/dnd';
-	import { playback, prefs, setAutoplay, openAddToPlaylist } from '$lib/player.svelte';
+	import { playback, prefs, setAutoplay, openAddToPlaylist, transitionAt, ui } from '$lib/player.svelte';
 	import { lt } from '$lib/lt.svelte';
 	import { appearance } from '$lib/theme.svelte';
 	import { currentLocale, t } from '$lib/i18n.svelte';
@@ -238,6 +238,8 @@
 		});
 	});
 
+	const nextTransition = $derived(transitionAt(playback.queue.currentIndex));
+
 	function play(i: number) {
 		clicked = i;
 		api.playIndex(i);
@@ -280,6 +282,19 @@
 					<div
 						class="pointer-events-none absolute inset-x-2 bottom-0 z-10 h-0.5 rounded-full bg-primary"
 					></div>
+				{/if}
+				<!-- How the playing song moves into this one. Over the edge between the two rows, so every
+				     row keeps its height (the windowing counts on it). -->
+				{#if i === playback.queue.currentIndex + 1 && nextTransition}
+					<button
+						type="button"
+						class="state-layer absolute top-0 right-12 z-10 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border bg-card text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+						title={t('transition.open')}
+						aria-label={t('transition.open')}
+						onclick={() => (ui.transition = nextTransition)}
+					>
+						<HugeiconsIcon icon={BlendIcon} class="size-3.5" />
+					</button>
 				{/if}
 				<TrackRow
 					song={item}

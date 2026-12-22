@@ -131,7 +131,8 @@ struct AudioFilters {
 }
 
 /// How a transition blends the two tracks. Every style but `Cut` keeps the equal-power fade.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Style {
     #[default]
     Fade,
