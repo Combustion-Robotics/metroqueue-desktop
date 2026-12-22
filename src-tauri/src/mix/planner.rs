@@ -22,6 +22,32 @@ pub struct TransitionPlan {
     pub incoming_speed: f64,
 }
 
+/// Overlap a late plan must keep to still play (MetroQueue's `TransitionPlan.MIN_LATE_DURATION_MS`).
+pub const MIN_LATE_DURATION_MS: i64 = 1_000;
+
+impl TransitionPlan {
+    /// This transition started no earlier than `earliest_start_ms`, for a plan that is only ready
+    /// once its start has passed: it ends where it would have and overlaps for less. The start
+    /// moves by whole beats when `beat_ms` is known, so beats aligned stay aligned. `None` when
+    /// less than [`MIN_LATE_DURATION_MS`] of overlap would be left.
+    pub fn starting_no_earlier_than(&self, earliest_start_ms: i64, beat_ms: f64) -> Option<Self> {
+        if earliest_start_ms <= self.start_position_ms {
+            return Some(*self);
+        }
+        let late = (earliest_start_ms - self.start_position_ms) as f64;
+        let shift =
+            if beat_ms > 0.0 { (late / beat_ms).ceil() * beat_ms } else { late }.round() as i64;
+        if self.style == Style::Cut || self.duration_ms - shift < MIN_LATE_DURATION_MS {
+            return None;
+        }
+        Some(Self {
+            start_position_ms: self.start_position_ms + shift,
+            duration_ms: self.duration_ms - shift,
+            ..*self
+        })
+    }
+}
+
 /// What [`super::analyzer::analyze`] found in one region of a song (`MixAnalysis` in MetroQueue).
 /// Absolute track positions in ms; the analysed region is `[region_start_ms, region_end_ms)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +205,9 @@ const TEMPO_MATCH_TOLERANCE: f64 = 0.06;
 const MIN_TEMPO_NUDGE: f64 = 0.005;
 const MAX_TEMPO_NUDGE: f64 = 0.05;
 const OCTAVE_FOLD: f64 = 1.414;
+/// A tenth of a beat (50 ms at 120 BPM) apart is where kicks start to flam.
+const MAX_DRIFT_BEATS: f64 = 0.1;
+const MIN_DRIFT: f64 = 1e-6;
 const LEVEL_CLASH_DB: f64 = 8.0;
 const MAX_BLEND_MS: i64 = 16_000;
 const CLASH_MAX_MS: i64 = 4_000;
@@ -196,6 +225,10 @@ const INTRO_SKIP_PREROLL_MS: i64 = 100;
 /// get a beat-aligned Filter blend; clashing tempos, levels or keys echo out; an abrupt end cuts
 /// into a strong start or rises into the next song; anything else fades. `None` when `outgoing`
 /// belongs to another version of the track.
+///
+/// Tempos only match if the beats stay together: whatever tempo difference the nudge leaves (none
+/// allowed, or too big to nudge) limits the blend to [`MAX_DRIFT_BEATS`] of drift, and tempos
+/// that would drift apart within one bar count as clashing.
 pub fn smart_mix(
     outgoing: &MixAnalysis,
     incoming: Option<&MixAnalysis>,
@@ -217,7 +250,11 @@ pub fn smart_mix(
     let abrupt_end = outro_ms < ABRUPT_END_MAX_MS;
 
     let tempo_ratio = incoming.and_then(|i| tempo_ratio(outgoing, i));
-    let tempo_match = tempo_ratio.is_some_and(|r| (r - 1.0).abs() <= TEMPO_MATCH_TOLERANCE);
+    let incoming_speed = if allow_tempo_nudge { nudge_speed(tempo_ratio) } else { 1.0 };
+    let beat_ms = outgoing.beat_ms();
+    let aligned_for_ms = tempo_ratio.map_or(0.0, |r| aligned_for_ms(beat_ms, r / incoming_speed));
+    let tempo_match = tempo_ratio.is_some_and(|r| (r - 1.0).abs() <= TEMPO_MATCH_TOLERANCE)
+        && aligned_for_ms >= beat_ms * BEATS_PER_BAR;
     let tempo_clash = tempo_ratio.is_some() && !tempo_match;
     let level_clash =
         incoming.is_some_and(|i| (outgoing.body_db - i.body_db).abs() >= LEVEL_CLASH_DB);
@@ -260,7 +297,7 @@ pub fn smart_mix(
         return Some((plan, reason));
     }
 
-    let target_ms = if tempo_clash || key_clash {
+    let mut target_ms = if tempo_clash || key_clash {
         configured_duration_ms.min(CLASH_MAX_MS)
     } else if tempo_match && keys_match {
         (configured_duration_ms * 3).min(MAX_BLEND_MS)
@@ -269,7 +306,9 @@ pub fn smart_mix(
     } else {
         configured_duration_ms
     };
-    let beat_ms = outgoing.beat_ms();
+    if tempo_match {
+        target_ms = target_ms.min(aligned_for_ms.min(i64::MAX as f64) as i64);
+    }
     let mut duration_ms = if tempo_match {
         // Whole bars (or beats, for short blends) of the outgoing song.
         let bar = beat_ms * BEATS_PER_BAR;
@@ -285,8 +324,6 @@ pub fn smart_mix(
     } else {
         end_of_audio_ms - duration_ms
     };
-    let incoming_speed = if allow_tempo_nudge { nudge_speed(tempo_ratio) } else { 1.0 };
-
     if let (true, Some(incoming)) = (tempo_match && beat_ms > 0.0, incoming) {
         // Land the incoming first beat on a beat of the outgoing one; rounding down keeps the
         // overlap within the outgoing audio.
@@ -350,6 +387,17 @@ pub fn nudge_speed(ratio: Option<f64>) -> f64 {
     match ratio {
         Some(r) if (MIN_TEMPO_NUDGE..=MAX_TEMPO_NUDGE).contains(&(r - 1.0).abs()) => r,
         _ => 1.0,
+    }
+}
+
+/// How long two beat grids stay within [`MAX_DRIFT_BEATS`] of each other when their tempos differ
+/// by `ratio` (after any nudge); unlimited when they don't differ.
+pub fn aligned_for_ms(beat_ms: f64, ratio: f64) -> f64 {
+    let drift = (ratio - 1.0).abs();
+    if drift < MIN_DRIFT {
+        f64::MAX
+    } else {
+        beat_ms * MAX_DRIFT_BEATS / drift
     }
 }
 
@@ -653,12 +701,72 @@ mod tests {
 
     #[test]
     fn matching_tempos_in_compatible_keys_blend_longest() {
-        let without = plan(&tail(124.0), &head(122.0));
-        let with = plan(&keyed(tail(124.0), A_MINOR), &keyed(head(122.0), E_MINOR));
+        let without = result(&tail(124.0), Some(&head(122.0)), None, true).0;
+        let with =
+            result(&keyed(tail(124.0), A_MINOR), Some(&keyed(head(122.0), E_MINOR)), None, true).0;
         assert_eq!(with.style, Style::Filter);
         assert!(with.duration_ms > without.duration_ms);
         assert!(with.duration_ms > 2 * CONFIGURED_MS);
         assert!(with.duration_ms <= 16_000);
+    }
+
+    #[test]
+    fn tempos_left_apart_keep_the_blend_short_enough_for_the_beats_to_stay_together() {
+        let outgoing = keyed(tail(124.0), A_MINOR);
+        let plan = plan(&outgoing, &keyed(head(122.0), E_MINOR));
+        assert_eq!(plan.style, Style::Filter);
+        // 1.6 % apart drifts a tenth of a beat in about 2.9 s: one bar.
+        let drift = plan.duration_ms as f64 * (124.0 / 122.0 - 1.0);
+        assert!(drift <= outgoing.beat_ms() * 0.1, "drift {drift} ms");
+        assert!(plan.duration_ms as f64 >= 4.0 * outgoing.beat_ms() - 1.0);
+    }
+
+    #[test]
+    fn tempos_too_far_apart_to_nudge_count_as_clashing() {
+        // 5.5 % is within the match tolerance but beyond the largest nudge.
+        let (_, reason) = result(&tail(126.6), Some(&head(120.0)), None, true);
+        assert_eq!(reason.style, Some(StyleReason::TempoClash));
+        assert_eq!(reason.tempo, Some(TempoFit::TooFar));
+    }
+
+    #[test]
+    fn nudged_tempos_still_blend_long() {
+        let (plan, _) = result(&tail(126.0), Some(&head(122.0)), None, true);
+        assert_eq!(plan.style, Style::Filter);
+        assert!(plan.duration_ms > CONFIGURED_MS);
+    }
+
+    fn late_plan() -> TransitionPlan {
+        TransitionPlan {
+            start_position_ms: 200_000,
+            duration_ms: 12_000,
+            incoming_start_ms: None,
+            style: Style::Filter,
+            echo_delay_ms: None,
+            incoming_speed: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_plan_still_in_time_is_kept() {
+        assert_eq!(late_plan().starting_no_earlier_than(150_000, 500.0), Some(late_plan()));
+    }
+
+    #[test]
+    fn a_late_plan_starts_later_and_ends_where_it_would_have() {
+        let late = late_plan().starting_no_earlier_than(203_200, 0.0).unwrap();
+        assert_eq!(late.start_position_ms, 203_200);
+        assert_eq!(late.start_position_ms + late.duration_ms, 212_000);
+        // By whole beats: 3.2 s late is 6.4 beats, so 7 beats later.
+        let late = late_plan().starting_no_earlier_than(203_200, 500.0).unwrap();
+        assert_eq!((late.start_position_ms, late.duration_ms), (203_500, 8_500));
+    }
+
+    #[test]
+    fn too_late_leaves_no_transition() {
+        assert_eq!(late_plan().starting_no_earlier_than(211_500, 0.0), None);
+        let cut = TransitionPlan { duration_ms: 0, style: Style::Cut, ..late_plan() };
+        assert_eq!(cut.starting_no_earlier_than(200_001, 0.0), None);
     }
 
     #[test]

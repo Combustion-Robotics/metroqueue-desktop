@@ -437,6 +437,10 @@ fn effect_envelopes_end_where_they_hand_back() {
     // Outgoing filters close in, incoming ones open up to (nearly) nothing.
     assert!(f(Style::Filter, true, 0.0) < f(Style::Filter, true, 1.0));
     assert!((f(Style::Filter, false, 0.9) - 20_000.0).abs() < 1.0);
+    // Filter swaps the basslines: the incoming bass is held back until halfway.
+    let bass = |progress| fx_commands(Style::Filter, false, progress)[1].2;
+    assert!((bass(0.0) - 200.0).abs() < 1e-9 && (bass(0.45) - 200.0).abs() < 1e-9);
+    assert!((bass(0.55) - 20.0).abs() < 1e-9);
     assert!((f(Style::Rise, false, 0.5) - 250.0).abs() < 1e-9, "bass held back until the drop");
     assert!((f(Style::Rise, false, 0.85) - 20.0).abs() < 1e-9);
     assert!((fx_commands(Style::Rise, true, 1.0)[1].2 - 1.2589).abs() < 1e-9);
