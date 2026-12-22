@@ -21,6 +21,7 @@
 		BookmarkCheck02Icon,
 		BookmarkMinus02Icon,
 		ListRestartIcon,
+		MagicWand01Icon,
 		Sorting01Icon,
 		ArrowUpDownIcon,
 		ComputerIcon,
@@ -57,6 +58,8 @@
 	import { rowScroller } from '$lib/rows.svelte';
 	import { restoreTo } from '$lib/scrollrestore';
 	import { t } from '$lib/i18n.svelte';
+	import { lt } from '$lib/lt.svelte';
+	import { smartReorderMessage } from '$lib/tempokey.svelte';
 	import { imp, updateFromSpotify } from '$lib/import.svelte';
 
 	import {
@@ -82,6 +85,7 @@
 		openAddManyToPlaylist,
 		openShare,
 		playFrom,
+		playInOrder,
 		startRadio,
 		toast,
 		toggleSaved,
@@ -1015,6 +1019,57 @@
 		playFrom(asItem(), pl.items, null, isOnRepeat ? undefined : id, true, pl.continuation);
 	}
 
+	// Smart Reorder changes what plays, not the playlist. A playlist on this machine then offers to
+	// keep the order: these are its row ids in it.
+	let smartRows = $state<string[] | null>(null);
+	let reordering = $state(false);
+	$effect(() => {
+		id;
+		smartRows = null;
+	});
+
+	async function smartReorder() {
+		if (!pl?.items.length || reordering) return;
+		const pid = id;
+		reordering = true;
+		try {
+			if (sort === 'plays') await loadMyPlays();
+			const whole = await loadAll();
+			if (!pl || pid !== id) return;
+			const items = sortedItems;
+			const result = await api.smartOrder(items);
+			if (pid !== id) return;
+			if (result.changed) {
+				const ordered = result.order.map((i) => items[i]);
+				await playInOrder(asItem(), ordered, isOnRepeat ? undefined : id);
+				if (isLocalList && editable) smartRows = ordered.flatMap((s) => s.set_video_id ?? []);
+			}
+			if (whole) toast(smartReorderMessage(result));
+			else warnPartial('queued');
+		} catch (e) {
+			toast.error(String(e));
+		} finally {
+			reordering = false;
+		}
+	}
+
+	async function saveSmartOrder() {
+		const pid = id;
+		const rows = smartRows;
+		if (!rows) return;
+		smartRows = null;
+		try {
+			await api.orderLocalPlaylist(pid, rows);
+			invalidateCachedPrefix(`playlist:${pid}`);
+			refreshLocalPlaylists();
+			if (pid === id) await load(pid);
+			toast.success(t('toasts.order_saved'));
+		} catch (e) {
+			if (pid === id) smartRows = rows;
+			toast.error(String(e));
+		}
+	}
+
 	function openMenu(e: MouseEvent) {
 		anchor = anchorMenu(e);
 		menuOpen = true;
@@ -1285,6 +1340,11 @@
 							>
 								<HugeiconsIcon icon={MoreVerticalIcon} />
 							</Button>
+							{#if smartRows}
+								<Button variant="secondary" size="lg" onclick={saveSmartOrder}>
+									{t('player.save_order')}
+								</Button>
+							{/if}
 						</div>
 						<!-- Pushed to the far end of the header, away from the play controls. -->
 						<div class="flex items-center">
@@ -1504,6 +1564,14 @@
 			disabled={!pl?.items.length}
 		>
 			<HugeiconsIcon icon={ShuffleIcon} class="h-4 w-4" /> {t('player.shuffle_play')}
+		</button>
+		<button
+			class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10 disabled:opacity-50"
+			title={t('player.smart_reorder_desc')}
+			onclick={() => run(smartReorder)}
+			disabled={reordering || !pl?.items.length || lt.role === 'guest'}
+		>
+			<HugeiconsIcon icon={MagicWand01Icon} class="h-4 w-4" /> {t('player.smart_reorder')}
 		</button>
 		<button
 			class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"

@@ -10,6 +10,8 @@
 
 mod analyzer;
 mod planner;
+mod reorder;
+pub mod tempo_key;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};

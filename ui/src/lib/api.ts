@@ -850,6 +850,22 @@ export const playPlaylist = (
 	shuffle?: boolean,
 	continuation?: string
 ) => invoke<void>('play_playlist', { items, start, sourceId, sourceName, shuffle, continuation });
+/** Play `items` in exactly this order: shuffle goes off, also when it is set to stick. */
+export const playInOrder = (items: SongItem[], sourceId?: string, sourceName?: string) =>
+	invoke<void>('play_in_order', { items, sourceId, sourceName });
+
+/** `order`: indices into the songs asked about. `missing`: how many aren't analysed yet. */
+export type SmartOrder = { order: number[]; changed: boolean; missing: number };
+/** The order these songs mix best in, starting with the first. Changes nothing itself. */
+export const smartOrder = (songs: SongItem[]) => invoke<SmartOrder>('smart_order', { songs });
+/** Smart Reorder for what comes after the playing track. Null when the queue changed meanwhile. */
+export const smartReorderQueue = () => invoke<SmartOrder | null>('smart_reorder_queue');
+/** videoId → BPM and key of the songs analysed so far; `analyse` has the others analysed too. */
+export const tempoKeys = (songs: SongItem[], analyse: boolean) =>
+	invoke<Record<string, string>>('tempo_keys', { songs, analyse });
+export const onTempoKey = (cb: (id: string, label: string) => void): Promise<UnlistenFn> =>
+	listen<{ id: string; label: string }>('tempo-key', (e) => cb(e.payload.id, e.payload.label));
+
 /**
  * Start a radio: an endless YouTube-generated queue seeded on this item. `id` is the videoId
  * (song) or browseId/playlistId (everything else) — Rust resolves it to a radio playlist, so the
@@ -925,6 +941,9 @@ export const removeManyFromPlaylist = (playlistId: string, tracks: [string, stri
 /** Move a playlist row in front of another one (`beforeSetVideoId`), or to the end when null. */
 export const moveInPlaylist = (playlistId: string, setVideoId: string, beforeSetVideoId: string | null) =>
 	invoke<void>('move_in_playlist', { playlistId, setVideoId, beforeSetVideoId });
+/** Store a new order for a playlist on this machine. */
+export const orderLocalPlaylist = (playlistId: string, setVideoIds: string[]) =>
+	invoke<void>('order_local_playlist', { playlistId, setVideoIds });
 /** `local` keeps it on this machine instead of the account, the only kind there is signed out.
  *  Answers the new id: a `LOCALPLAYLIST:` browseId for a local one, YouTube's playlist id else. */
 export const createPlaylist = (title: string, local = false) =>

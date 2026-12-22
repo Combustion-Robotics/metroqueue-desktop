@@ -174,6 +174,9 @@
 		"songs_left_one": "1 song left",
 		"queue_ends": "The queue ends after this song.",
 		"clear_queue": "Clear Queue",
+		"smart_reorder": "Smart Reorder",
+		"smart_reorder_desc": "Play in the order that mixes best, by BPM and key",
+		"save_order": "Save this order",
 		"empty_queue": "Queue is empty",
 		"play_next": "Play next",
 		"add_to_queue": "Add to queue",
@@ -934,7 +937,9 @@
 			"on_skip": "Crossfade on manual skip",
 			"on_skip_desc": "Quickly blend into the next song when you skip.",
 			"gapless": "Disable for gapless albums",
-			"gapless_desc": "Skip the crossfade between songs of the same album, which are made to play without gaps."
+			"gapless_desc": "Skip the crossfade between songs of the same album, which are made to play without gaps.",
+			"tempo_key": "Show BPM and key",
+			"tempo_key_desc": "Show each song's tempo and key in song lists and the queue. Songs without them are analysed in the background, using about 1 MB each."
 		}
 	},
 	"dialogs": {
@@ -1322,6 +1327,12 @@
 		"load_failed": "Couldn't load the changelog ({error})."
 	},
 	"toasts": {
+		"smart_done": "Playing in the order that mixes best",
+		"smart_missing": "Reordered. {count} songs aren't analysed yet, so they're at the end",
+		"smart_missing_one": "Reordered. 1 song isn't analysed yet, so it's at the end",
+		"smart_unchanged": "These songs are already in the best order",
+		"smart_analysing": "Analysing these songs first. Try again in a few minutes",
+		"order_saved": "Order saved",
 		"could_not_play": "Could not play — try opening it instead",
 		"could_not_queue": "Could not queue that — try opening it instead",
 		"could_not_add": "Could not add that, try opening it instead",

@@ -5,7 +5,7 @@
 	import { fade, fly } from 'svelte/transition';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { HugeiconsIcon } from '@hugeicons/svelte';
-	import { ArrowTurnBackwardIcon, InfinityIcon } from '@hugeicons/core-free-icons';
+	import { ArrowTurnBackwardIcon, InfinityIcon, MagicWand01Icon } from '@hugeicons/core-free-icons';
 	import TrackRow from '$lib/components/TrackRow.svelte';
 	import NowPlayingPill from '$lib/components/NowPlayingPill.svelte';
 	import { Button } from '$lib/components/ui/button';
@@ -22,7 +22,8 @@
 	import { blockWindows, fullWindow, type RowWindow } from '$lib/rows';
 	import { rowScroller } from '$lib/rows.svelte';
 	import { dragScroll, QUEUE_ROW_MIME } from '$lib/dnd';
-	import { playback, prefs, setAutoplay, openAddToPlaylist } from '$lib/player.svelte';
+	import { playback, prefs, setAutoplay, openAddToPlaylist, toast } from '$lib/player.svelte';
+	import { smartReorderMessage } from '$lib/tempokey.svelte';
 	import { lt } from '$lib/lt.svelte';
 	import { appearance } from '$lib/theme.svelte';
 	import { currentLocale, t } from '$lib/i18n.svelte';
@@ -238,6 +239,19 @@
 		});
 	});
 
+	let reordering = $state(false);
+	async function smartReorder() {
+		reordering = true;
+		try {
+			const result = await api.smartReorderQueue();
+			if (result) toast(smartReorderMessage(result));
+		} catch (e) {
+			toast.error(String(e));
+		} finally {
+			reordering = false;
+		}
+	}
+
 	function play(i: number) {
 		clicked = i;
 		api.playIndex(i);
@@ -324,6 +338,19 @@
 				<p class="truncate text-xs text-muted-foreground tabular-nums">{leftLabel}</p>
 			{/if}
 		</div>
+		{#if canEdit && lastIndex - playback.queue.currentIndex > 1}
+			<Button
+				variant="ghost"
+				size="icon-sm"
+				class="shrink-0 text-muted-foreground"
+				aria-label={t('player.smart_reorder')}
+				title={`${t('player.smart_reorder')}: ${t('player.smart_reorder_desc')}`}
+				disabled={reordering}
+				onclick={smartReorder}
+			>
+				<HugeiconsIcon icon={MagicWand01Icon} class="h-4 w-4" />
+			</Button>
+		{/if}
 		{#if canEdit}
 			<!-- Right where its tracks are drawn, rather than three levels into Settings. -->
 			<label

@@ -45,7 +45,7 @@ pub struct MixAnalysis {
     pub musical_key: Option<MusicalKey>,
 }
 
-const CONFIDENT_TEMPO: f64 = 0.5;
+pub const CONFIDENT_TEMPO: f64 = 0.5;
 
 impl MixAnalysis {
     pub fn has_confident_tempo(&self) -> bool {
@@ -90,8 +90,8 @@ impl MusicalKey {
         (relative_major * 7 + 7) % 12 + 1
     }
 
-    #[cfg(test)]
-    fn camelot_code(&self) -> String {
+    /// e.g. "8A".
+    pub fn camelot_code(&self) -> String {
         format!("{}{}", self.camelot_number(), if self.minor { 'A' } else { 'B' })
     }
 

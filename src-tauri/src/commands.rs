@@ -242,7 +242,7 @@ pub async fn get_queue(state: St<'_>) -> Result<serde_json::Value, String> {
 /// `visitor_data`) and internal blobs (`queue_json`, `queue_index`, `queue_position`) never cross
 /// into the webview: they'd otherwise ship the login credential to the renderer on every open, and
 /// the webview can't overwrite them either.
-const UI_SETTINGS: [&str; 37] = [
+const UI_SETTINGS: [&str; 38] = [
     "volume",
     "proxy",
     "quality",
@@ -279,6 +279,7 @@ const UI_SETTINGS: [&str; 37] = [
     "mix_style",
     "crossfade_on_skip",
     "crossfade_gapless",
+    "show_tempo_key",
     "locale",
 ];
 
@@ -1465,6 +1466,71 @@ pub async fn play_playlist(
         .play_tracks(items, start, source_id, source_name, shuffle.unwrap_or(false), continuation)
         .await;
     Ok(())
+}
+
+/// BPM and key of the songs that have been analysed, as `videoId → "124 · 8A"` (empty when neither
+/// is clear). With `analyse` the others are analysed in the background, each announced with a
+/// `tempo-key` event.
+#[tauri::command]
+pub async fn tempo_keys(
+    state: St<'_>,
+    songs: Vec<SongItem>,
+    analyse: bool,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let known = songs
+        .iter()
+        .filter_map(|s| {
+            let found = crate::mix::tempo_key::known(&state.db, &s.video_id)?;
+            Some((s.video_id.clone(), found.label()))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    if analyse {
+        let missing = songs.into_iter().filter(|s| !known.contains_key(&s.video_id)).collect();
+        crate::mix::tempo_key::request(state.inner(), missing);
+    }
+    Ok(known)
+}
+
+/// Smart Reorder for a playlist: the order its songs mix best in. Changes nothing itself.
+#[tauri::command]
+pub async fn smart_order(
+    state: St<'_>,
+    songs: Vec<SongItem>,
+) -> Result<crate::mix::tempo_key::SmartOrder, String> {
+    Ok(crate::mix::tempo_key::smart_order(state.inner(), songs, None).await)
+}
+
+#[tauri::command]
+pub async fn smart_reorder_queue(
+    state: St<'_>,
+) -> Result<Option<crate::mix::tempo_key::SmartOrder>, String> {
+    Ok(state.inner().smart_reorder_queue().await)
+}
+
+#[tauri::command]
+pub async fn play_in_order(
+    state: St<'_>,
+    items: Vec<SongItem>,
+    source_id: Option<String>,
+    source_name: Option<String>,
+) -> Result<(), String> {
+    state.inner().play_in_order(items, source_id, source_name).await;
+    Ok(())
+}
+
+/// Store a new order for a playlist on this machine. `set_video_ids` are its row ids.
+#[tauri::command]
+pub async fn order_local_playlist(
+    state: St<'_>,
+    playlist_id: String,
+    set_video_ids: Vec<String>,
+) -> Result<(), String> {
+    let key = local_key(&playlist_id)?;
+    let rows = set_video_ids
+        .iter()
+        .map(|r| r.parse().map_err(|_| GONE.to_string()))
+        .collect::<Result<Vec<i64>, _>>()?;
+    state.db.order_local_playlist(key, &rows, crate::db::now_secs()).map_err(db_err)
 }
 
 /// Start a radio seeded on a song, artist, album or playlist (context/08). `kind` is

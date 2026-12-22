@@ -4252,6 +4252,59 @@ impl AppState {
         self.lt_broadcast_queue().await;
     }
 
+    /// Smart Reorder: put what comes after the playing track in the order that mixes best
+    /// (`mix::tempo_key`). `None` for a guest, and when the queue changed meanwhile.
+    pub async fn smart_reorder_queue(
+        self: &std::sync::Arc<Self>,
+    ) -> Option<crate::mix::tempo_key::SmartOrder> {
+        if self.lt.is_guest().await {
+            return None;
+        }
+        let (items, current) = {
+            let q = self.queue.lock().await;
+            (q.items.clone(), q.current)
+        };
+        let ids = |items: &[SongItem]| items.iter().map(|i| i.video_id.clone()).collect::<Vec<_>>();
+        let before = ids(&items);
+        let result = crate::mix::tempo_key::smart_order(self, items, Some(current)).await;
+        if !result.changed {
+            return Some(result);
+        }
+        {
+            let mut q = self.queue.lock().await;
+            if q.current != current || ids(&q.items) != before {
+                return None;
+            }
+            q.items = result.order.iter().map(|&i| q.items[i].clone()).collect();
+            q.lookahead_loaded = None;
+            let _ = self.player.clear_playlist();
+        }
+        self.emit_queue().await;
+        self.persist_queue().await;
+        self.prime_lookahead(self.generation.load(Ordering::SeqCst)).await;
+        self.lt_broadcast_queue().await;
+        Some(result)
+    }
+
+    /// Play `items` as they are ordered: shuffle goes off, also when it is set to stick.
+    pub async fn play_in_order(
+        self: &std::sync::Arc<Self>,
+        items: Vec<SongItem>,
+        source_id: Option<String>,
+        source_name: Option<String>,
+    ) {
+        if !self.lt.is_guest().await {
+            self.queue.lock().await.shuffle_orig = None;
+        }
+        self.play_tracks(items, Some(0), source_id, source_name, false, None).await;
+    }
+
+    /// Where the mix analysis can read a song that isn't playing. `audioproxy::unregister` it after.
+    pub(crate) async fn analysis_url(&self, song: &SongItem) -> Result<String, ResolveError> {
+        let secs = parse_duration_ms(song.duration.as_deref()) / 1000;
+        Ok(mpv_url(&self.resolve(&song.video_id, song.is_upload, secs).await?))
+    }
+
     /// Remove every upcoming track the user queued by hand, both "Play next" and "Add to queue"
     /// (the panel's Clear queue). Played/playing items and the playlist context stay.
     pub async fn clear_queued(self: &std::sync::Arc<Self>) {

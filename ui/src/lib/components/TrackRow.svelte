@@ -15,13 +15,14 @@
 	import { thumb } from '$lib/thumb';
 	import { lt } from '$lib/lt.svelte';
 	import { goto } from '$app/navigation';
-	import { anySaved, isLiked, openAddManyToPlaylist, ratingOf, savedPlaylists, toast, toggleRating } from '$lib/player.svelte';
+	import { anySaved, isLiked, openAddManyToPlaylist, prefs, ratingOf, savedPlaylists, toast, toggleRating } from '$lib/player.svelte';
 	import { addedLabel, addedTitle, CELL, END, TITLE, type TrackColumn } from '$lib/trackcolumns';
 	import { tagOf } from '$lib/stats';
 	import { myPlays } from './TrackColumns.svelte';
 	import SavedInPlaylists from './SavedInPlaylists.svelte';
 	import TrackMenu from './TrackMenu.svelte';
 	import ArtistLine from './ArtistLine.svelte';
+	import TempoKey from './TempoKey.svelte';
 	import ExplicitIcon from './ExplicitIcon.svelte';
 	import { currentLocale, t } from '$lib/i18n.svelte';
 	import { keyOf } from '$lib/shortcuts';
@@ -333,6 +334,9 @@
 			<div class="flex min-w-0 items-center gap-1 text-body-sm text-on-surface-variant">
 				{#if columns && song.explicit}
 					<ExplicitIcon class="mr-0.5 h-3.5 w-3.5 shrink-0" />
+				{/if}
+				{#if prefs.tempoKey && !compact}
+					{#key song.video_id}<TempoKey {song} />{/key}
 				{/if}
 				<ArtistLine runs={song.artist_runs} text={song.artists} />
 				{#if compact && duration}
