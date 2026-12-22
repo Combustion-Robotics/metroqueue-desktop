@@ -555,11 +555,11 @@ impl Player {
         // really let go: `path` goes unavailable only after the teardown, which flushes the audio
         // output. (`idle-active` can't say this, it flips the moment `stop` is issued.) Playing
         // track changes are left alone, the old track is audible there anyway.
-        // ponytail: bounded poll, a few ms in practice; wait on the deck's EndFile event if 50 ms
-        // ever turns out too short.
+        // ponytail: bounded poll, a few ms in practice, over 50 on a busy machine; wait on the deck's
+        // EndFile event if this ever turns out too short.
         if self.mpv().get_property::<bool>("pause").unwrap_or(false) {
             self.mpv().command("stop", &[])?;
-            for _ in 0..50 {
+            for _ in 0..500 {
                 if self.mpv().get_property::<String>("path").is_err() {
                     break;
                 }
