@@ -8,7 +8,8 @@ use crate::mqsync::Transition as CustomTransition;
 use player::Style;
 
 /// How the engine moves from the current track into the next one.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TransitionPlan {
     /// Outgoing position at which the transition starts.
     pub start_position_ms: i64,
@@ -69,6 +70,20 @@ pub struct MixAnalysis {
     pub peak_db: f64,
     #[serde(default)]
     pub musical_key: Option<MusicalKey>,
+    /// `None` in analyses stored before it existed.
+    #[serde(default)]
+    pub waveform: Option<MixWaveform>,
+}
+
+/// Peak level per `step_ms` from `start_ms` on, for the transition editor: one byte per step (the
+/// square root of the linear peak, so quiet parts stay visible), Base64. May reach further into
+/// the song than the analysed region.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MixWaveform {
+    pub start_ms: i64,
+    pub step_ms: i64,
+    pub data: String,
 }
 
 const CONFIDENT_TEMPO: f64 = 0.5;
@@ -88,7 +103,8 @@ impl MixAnalysis {
 }
 
 /// How well two keys sound together while they overlap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Harmony {
     Compatible,
     Neutral,
@@ -157,7 +173,8 @@ pub mod manual_skip {
 }
 
 /// Why smart mix picked a style, in the order its rules are checked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum StyleReason {
     FadesOut,
     TempoMatch,
@@ -181,14 +198,16 @@ impl StyleReason {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TempoFit {
     Matched,
     Aligned,
     TooFar,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SmartMixReason {
     pub style: Option<StyleReason>,
     pub tempo: Option<TempoFit>,
@@ -196,8 +215,8 @@ pub struct SmartMixReason {
     pub with_incoming: bool,
 }
 
-const DURATION_TOLERANCE_MS: i64 = 2_000;
-const CUT_END_MARGIN_MS: i64 = 150;
+pub const DURATION_TOLERANCE_MS: i64 = 2_000;
+pub const CUT_END_MARGIN_MS: i64 = 150;
 const FADE_OUT_MIN_MS: i64 = 3_000;
 const ABRUPT_END_MAX_MS: i64 = 1_500;
 const STRONG_START_MS: i64 = 1_000;
@@ -427,8 +446,8 @@ pub fn style_named(name: &str) -> Option<Style> {
     })
 }
 
-const CUSTOM_MIN_MS: i64 = 1_000;
-const CUSTOM_MAX_MS: i64 = 16_000;
+pub const CUSTOM_MIN_MS: i64 = 1_000;
+pub const CUSTOM_MAX_MS: i64 = 16_000;
 
 /// The user's transition for this pair of songs as a plan; analysis, when it matches the track,
 /// fills in what is left on automatic. User positions are never moved.
@@ -568,6 +587,7 @@ mod tests {
             body_db: -12.0,
             peak_db: -0.5,
             musical_key: key,
+            waveform: None,
         }
     }
 
@@ -597,6 +617,7 @@ mod tests {
             body_db: -11.0,
             peak_db: -0.3,
             musical_key: key,
+            waveform: None,
         }
     }
 

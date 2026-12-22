@@ -16,6 +16,7 @@
 		BookPlusIcon,
 		ArrowUpNarrowWideIcon,
 		ArrowDownWideNarrowIcon,
+		BlendIcon,
 		Radio02Icon,
 		ThumbsUpIcon,
 		ThumbsDownIcon,
@@ -51,6 +52,7 @@
 		startRadio,
 		toggleRating,
 		toggleSongLibrary,
+		transitionAt,
 		ui
 	} from '$lib/player.svelte';
 	import { lastfm } from '$lib/lastfm.svelte';
@@ -129,6 +131,9 @@
 		e.stopPropagation();
 		menuOpen = false;
 	}
+
+	// A row of the queue has a song after it to blend into.
+	const transition = $derived(queueIndex === undefined ? null : transitionAt(queueIndex));
 
 	const rated = $derived(ratingOf(song));
 	// Library ▸ Songs, which is a different list from Liked Music and a different write. Only rows
@@ -252,6 +257,14 @@
 				onclick={(e) => run(e, () => enqueue([song], false))}
 			>
 				<HugeiconsIcon icon={ArrowDownWideNarrowIcon} class="h-4 w-4" /> {t('player.add_to_queue')}
+			</button>
+		{/if}
+		{#if transition}
+			<button
+				class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
+				onclick={(e) => run(e, () => (ui.transition = transition))}
+			>
+				<HugeiconsIcon icon={BlendIcon} class="h-4 w-4" /> {t('transition.open')}
 			</button>
 		{/if}
 		<!-- Radio is the one action worth having in the player bar too (`linksOnly`): it's how you

@@ -476,6 +476,81 @@ export const getPlayback = () => invoke<PlaybackSnapshot>('get_playback');
 
 // --- settings (context/11) -----------------------------------------------------------------
 export const getSettings = () => invoke<Record<string, string>>('get_settings');
+// --- transition editor (src-tauri/src/mix/editor.rs) -------------------------------------------------
+export type TransitionStyle = 'FADE' | 'FILTER' | 'ECHO' | 'RISE' | 'CUT';
+
+/** The user's own transition between two songs, as the phone syncs it. Positions are in the
+ *  respective song; null leaves them on automatic. */
+export interface CustomTransition {
+	fromId: string;
+	toId: string;
+	style: TransitionStyle;
+	durationMs: number;
+	outgoingEndMs: number | null;
+	incomingStartMs: number | null;
+	tempoMatch: boolean;
+}
+
+export interface MusicalKey {
+	tonic: number;
+	minor: boolean;
+	confidence: number;
+}
+
+/** One end of a song: what the editor draws and snaps to. */
+export interface MixAnalysis {
+	trackDurationMs: number;
+	bpm: number;
+	bpmConfidence: number;
+	beatPhaseMs: number;
+	endOfAudioMs: number;
+	musicalKey: MusicalKey | null;
+	/** Base64, one level byte per step. */
+	waveform: { startMs: number; stepMs: number; data: string } | null;
+}
+
+export interface PlannedTransition {
+	source: 'OFF' | 'CUSTOM' | 'GAPLESS' | 'SMART' | 'CROSSFADE';
+	plan: {
+		startPositionMs: number;
+		durationMs: number;
+		incomingStartMs: number | null;
+		style: TransitionStyle;
+		incomingSpeed: number;
+	} | null;
+	reason: {
+		style: string | null;
+		tempo: 'MATCHED' | 'ALIGNED' | 'TOO_FAR' | null;
+		harmony: 'COMPATIBLE' | 'NEUTRAL' | 'CLASH' | null;
+		withIncoming: boolean;
+	} | null;
+}
+
+export interface TransitionInfo {
+	saved: CustomTransition | null;
+	tail: MixAnalysis | null;
+	head: MixAnalysis | null;
+	/** 0 when unknown. */
+	fromMs: number;
+	toMs: number;
+	auto: { style: TransitionStyle | null; durationMs: number; endMs: number; startMs: number };
+	planned: PlannedTransition;
+}
+
+/** `draft`: unsaved edits, planned in place of the saved transition. */
+export const getTransition = (from: SongItem, to: SongItem, draft: CustomTransition | null) =>
+	invoke<TransitionInfo>('get_transition', { from, to, draft });
+/** Analyses the end or the start of a song, if it isn't yet. False when it can't be. */
+export const analyseSongEnd = (song: SongItem, tail: boolean) =>
+	invoke<boolean>('analyse_song_end', { song, tail });
+export const saveTransition = (transition: CustomTransition) =>
+	invoke<void>('save_transition', { transition });
+export const deleteTransition = (fromId: string, toId: string) =>
+	invoke<void>('delete_transition', { fromId, toId });
+/** Saves it and plays it from a few seconds before. False when the two aren't neighbours in the queue. */
+export const previewTransition = (from: SongItem, to: SongItem, transition: CustomTransition) =>
+	invoke<boolean>('preview_transition', { from, to, transition });
+
 export const setSetting = (key: string, value: string) =>
 	invoke<void>('set_setting', { key, value });
 /** Streamable client keys for the "disabled clients" setting. */

@@ -1,10 +1,12 @@
 //! Tempo, beat grid, key and level structure (silence, intro, outro) of mono PCM. A port of
-//! MetroQueue's `MixAnalyzer.kt`, constants unchanged so both apps plan alike; the waveform it also
-//! draws for the transition editor is left out, the desktop has no editor.
+//! MetroQueue's `MixAnalyzer.kt`, constants unchanged so both apps plan alike, and the waveform the
+//! transition editor draws.
 
 use std::f64::consts::PI;
 
-use super::planner::{MixAnalysis, MusicalKey};
+use base64::Engine;
+
+use super::planner::{MixAnalysis, MixWaveform, MusicalKey};
 
 const ENERGY_FRAME_MS: usize = 50;
 const SILENCE_DB: f64 = -50.0;
@@ -133,7 +135,23 @@ pub fn analyze(
         body_db,
         peak_db: 20.0 * (peak as f64 + 1e-9).log10(),
         musical_key: Some(estimate_key(samples, sample_rate)),
+        waveform: None,
     })
+}
+
+/// Peak envelope of `samples` (mono, -1..1) that start at `start_ms` of a track.
+pub fn waveform(samples: &[f32], sample_rate: usize, start_ms: i64) -> MixWaveform {
+    let frame_len = (sample_rate * ENERGY_FRAME_MS / 1000).max(1);
+    let levels: Vec<u8> = samples
+        .chunks(frame_len)
+        .map(|f| f.iter().fold(0f32, |m, s| m.max(s.abs())).min(1.0).sqrt())
+        .map(|level| (level * 255.0).round() as u8)
+        .collect();
+    MixWaveform {
+        start_ms,
+        step_ms: ENERGY_FRAME_MS as i64,
+        data: base64::engine::general_purpose::STANDARD.encode(levels),
+    }
 }
 
 /// Correlates a chromagram of `samples` with the Krumhansl-Kessler profiles in all 24 keys. The
@@ -448,7 +466,7 @@ fn rfft_power(input: &[f64]) -> Vec<f64> {
 
 #[cfg(test)]
 mod tests {
-    //! MixAnalyzerTest.kt, minus the waveform test.
+    //! MixAnalyzerTest.kt.
     use super::*;
 
     const RATE: usize = 12_000;
@@ -572,6 +590,23 @@ mod tests {
     #[test]
     fn silence_is_not_analysed() {
         assert!(analyze(&vec![0.0; RATE * 10], RATE, 0, 10_000).is_none());
+    }
+
+    #[test]
+    fn waveform_holds_the_peak_of_each_step() {
+        // 1 s at half level, then 1 s of silence.
+        let samples = signal(2_000, |ms| {
+            if ms < 1_000.0 {
+                0.5 * (2.0 * PI * 440.0 * ms / 1000.0).sin()
+            } else {
+                0.0
+            }
+        });
+        let w = waveform(&samples, RATE, 5_000);
+        let levels = base64::engine::general_purpose::STANDARD.decode(&w.data).unwrap();
+        assert_eq!((w.start_ms, levels.len() as i64), (5_000, 2_000 / w.step_ms));
+        assert!((levels[5] as f64 / 255.0 - 0.5f64.sqrt()).abs() < 0.01);
+        assert_eq!(levels.last(), Some(&0));
     }
 
     const MAJOR_CADENCE: [&[i32]; 4] =

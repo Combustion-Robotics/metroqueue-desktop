@@ -12,7 +12,7 @@ import type {
 	Rating,
 	SongItem
 } from './api';
-import { applyLtState, lt } from './lt.svelte';
+import { applyLtState, inRoom, lt } from './lt.svelte';
 import { clearCached, invalidateCached, LIBRARY_SONGS_KEY } from './pagecache';
 import * as pl from './personal';
 import type { Personal } from './personal';
@@ -1215,6 +1215,7 @@ export const ui = $state({
 	share: null as BrowseItem | null, // the share modal's target
 	toast: null as Toast | null,
 	settingsOpen: false, // the settings modal
+	transition: null as { from: SongItem; to: SongItem } | null, // the transition editor's songs
 	tempoPitchOpen: false, // playback effects stay open when the current track menu is replaced
 	settingsFocus: null as 'lyrics' | 'scrobbling' | null, // a section to open settings on, once
 	scrobbleTrack: null as SongItem | null, // "Edit scrobble" from a track menu: the track to edit
@@ -1234,6 +1235,14 @@ export const ui = $state({
 	// lyrics panel are overlays that offset themselves by the sidebar's width.
 	sidebarCollapsed: browser && localStorage.getItem('sidebar_collapsed') === '1'
 });
+
+/** The songs the transition out of queue row `index` is between; null when nothing plays after it, or
+ *  in a Listen Together room, where Mix is off. */
+export function transitionAt(index: number) {
+	const from = playback.queue.items[index];
+	const to = playback.queue.items[index + 1];
+	return from && to && !inRoom() ? { from, to } : null;
+}
 
 /**
  * Reload whatever page is on screen (the titlebar's refresh button, F5). Browse responses are
