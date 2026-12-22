@@ -91,9 +91,10 @@ export function presetOf(tab: CurveTab, curves: TransitionCurves): string | null
 	return PRESETS[tab].find((p) => JSON.stringify(applyPreset(tab, p.id, curves)) === now)?.id ?? null;
 }
 
-/** The presets closest to what a style plays without curves. */
+/** The presets closest to what a style plays without curves; the fade is equal power here, unlike the
+ *  phone's. */
 export function curvesOf(style: TransitionStyle): TransitionCurves {
-	const fade = applyPreset('volume', 'smooth', { outgoing: flat(), incoming: flat() });
+	const fade = applyPreset('volume', 'even', { outgoing: flat(), incoming: flat() });
 	if (style === 'FILTER') return applyPreset('filter', 'sweep', applyPreset('eq', 'bass_swap', fade));
 	if (style === 'RISE') return applyPreset('filter', 'sweep_out', applyPreset('eq', 'bass_drop', fade));
 	return fade;
