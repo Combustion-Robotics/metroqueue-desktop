@@ -146,6 +146,7 @@ fn planned(
         style,
         echo_delay_ms: None,
         incoming_speed: 1.0,
+        curves: None,
     });
     of(if s.mode == Mode::Smart { Source::Smart } else { Source::Crossfade }, plan)
 }
@@ -233,6 +234,7 @@ mod tests {
             incoming_start_ms: Some(4_000),
             tempo_match: true,
             updated_at: 0,
+            curves: None,
         }
     }
 

@@ -13,7 +13,9 @@ use libmpv2::mpv_node::MpvNode;
 use libmpv2::{Format, Mpv};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
+mod curves;
 mod video;
+pub use curves::{Curve, CurvePoint, SongCurves, TransitionCurves};
 pub use video::{GlDisplay, Thumbnail, VideoRenderer};
 
 #[derive(Debug, thiserror::Error)]
@@ -162,6 +164,8 @@ pub struct Transition {
     /// Incoming speed during the overlap (tempo match), eased back to normal afterwards. Only
     /// applied while the session tempo is 1.
     pub incoming_speed: f64,
+    /// Shapes the user drew, instead of the equal-power fade and the style's own.
+    pub curves: Option<TransitionCurves>,
 }
 
 impl Default for Transition {
@@ -173,6 +177,7 @@ impl Default for Transition {
             style: Style::Fade,
             echo_delay: 0.375,
             incoming_speed: 1.0,
+            curves: None,
         }
     }
 }
@@ -182,6 +187,8 @@ struct Fx {
     style: Style,
     outgoing: bool,
     echo_ms: u32,
+    /// The user's shapes for this deck's song, instead of the style's.
+    curves: Option<SongCurves>,
 }
 
 /// Mono PCM decoded for analysis ([`Player::decode`]).
@@ -1045,7 +1052,9 @@ fn decode_to(
 /// `TransitionFxAudioProcessor` envelopes, as FFmpeg filters retuned with `af-command` on every
 /// ramp step. shortcut: no soft clip on the echo build-up and no tape tone on its repeats.
 fn fx_graph(fx: Fx) -> Option<String> {
+    let drawn = fx.curves.and_then(|c| curves::graph(&c, fx.outgoing));
     let graph = match (fx.style, fx.outgoing) {
+        (style, outgoing) if fx.curves.is_some() && !(style == Style::Echo && outgoing) => drawn?,
         (Style::Filter, true) => "highpass@sweep=f=40:width_type=q:width=0.9".to_owned(),
         // The incoming bass is held back until halfway, when the outgoing bass has gone: a bass
         // swap, so only one bassline plays at a time.
@@ -1058,8 +1067,9 @@ fn fx_graph(fx: Fx) -> Option<String> {
         // so once it has faded only the tail is left.
         (Style::Echo, true) => {
             let d = fx.echo_ms.clamp(1, 1000);
+            let drawn = drawn.map_or(String::new(), |g| g + ",");
             format!(
-                "volume@gain=1,aecho=1:1:{d}|{}|{}|{}:0.45|0.225|0.1125|0.05625",
+                "{drawn}volume@gain=1,aecho=1:1:{d}|{}|{}|{}:0.45|0.225|0.1125|0.05625",
                 2 * d,
                 3 * d,
                 4 * d
@@ -1074,14 +1084,12 @@ const FX_LABEL: &str = "mixfx";
 
 /// The effect's state at `progress` (0..1) of the overlap, as `af-command`s (target filter,
 /// command, value) to its graph. Targeted: sending to "all" fails on lavfi's own format filters.
-fn fx_commands(
-    style: Style,
-    outgoing: bool,
-    progress: f64,
-) -> Vec<(&'static str, &'static str, f64)> {
+fn fx_commands(fx: Fx, progress: f64) -> Vec<(&'static str, &'static str, f64)> {
     let sweep = |from: f64, to: f64, at: f64| from * (to / from).powf(at);
     let ramp = |from: f64, to: f64| ((progress - from) / (to - from)).clamp(0.0, 1.0);
-    match (style, outgoing) {
+    let mut commands = fx.curves.map_or(vec![], |c| curves::commands(&c, fx.outgoing, progress));
+    commands.extend(match (fx.style, fx.outgoing) {
+        (style, outgoing) if fx.curves.is_some() && !(style == Style::Echo && outgoing) => vec![],
         (Style::Filter, true) => {
             vec![("highpass@sweep", "f", sweep(40.0, 1_500.0, progress.powf(0.6)))]
         }
@@ -1099,7 +1107,8 @@ fn fx_commands(
             vec![("volume@gain", "volume", 1.0 - fade * fade * (3.0 - 2.0 * fade))]
         }
         _ => vec![],
-    }
+    });
+    commands
 }
 
 /// Put a transition effect on one deck (or take it off), keeping the rest of its chain.
@@ -1710,16 +1719,19 @@ fn start_crossfade(decks: &Arc<Decks>, from: usize, fade: f64, plan: Transition)
         let (decks, out, incoming) = (ramp, fade_out, fade_in);
         let steps = (fade / FADE_STEP.as_secs_f64()).round() as i64;
         let style = plan.style;
+        let echo_ms = (plan.echo_delay * 1000.0).round() as u32;
+        let fx = [true, false].map(|outgoing| {
+            let curves = plan.curves.map(|c| if outgoing { c.outgoing } else { c.incoming });
+            Fx { style, outgoing, echo_ms, curves }
+        });
         // Set here, not on the event thread: a chain update waits on the effects lock.
-        let has_fx = steps > 0 && fx_graph(Fx { style, outgoing: true, echo_ms: 1 }).is_some();
+        let has_fx = steps > 0 && fx.iter().any(|fx| fx_graph(*fx).is_some());
         if nudged {
             decks.af.lock().unwrap().nudge[1 - from] = nudge;
             let _ = incoming.set_property("speed", nudge);
         }
         if has_fx {
-            let echo_ms = (plan.echo_delay * 1000.0).round() as u32;
-            for (deck, outgoing) in [(from, true), (1 - from, false)] {
-                let fx = Fx { style, outgoing, echo_ms };
+            for (deck, fx) in [from, 1 - from].into_iter().zip(fx) {
                 set_fx(&decks, deck, fx_graph(fx).map(|_| fx));
             }
         }
@@ -1738,13 +1750,22 @@ fn start_crossfade(decks: &Arc<Decks>, from: usize, fade: f64, plan: Transition)
                 break;
             }
             let progress = step as f64 / steps as f64;
-            let turn = progress * std::f64::consts::FRAC_PI_2;
+            let (amp_out, amp_in) = match plan.curves {
+                Some(c) => (
+                    curves::at(&c.outgoing.volume, progress),
+                    curves::at(&c.incoming.volume, progress),
+                ),
+                None => {
+                    let turn = progress * std::f64::consts::FRAC_PI_2;
+                    (turn.cos(), turn.sin())
+                }
+            };
             let vol = decks.volume.load(Ordering::Relaxed);
-            let _ = out.set_property("volume", fade_volume(vol, turn.cos()));
-            let _ = incoming.set_property("volume", fade_volume(vol, turn.sin()));
+            let _ = out.set_property("volume", fade_volume(vol, amp_out));
+            let _ = incoming.set_property("volume", fade_volume(vol, amp_in));
             if has_fx {
-                for (m, outgoing) in [(&out, true), (&incoming, false)] {
-                    for (target, cmd, value) in fx_commands(style, outgoing, progress) {
+                for (m, fx) in [&out, &incoming].into_iter().zip(fx) {
+                    for (target, cmd, value) in fx_commands(fx, progress) {
                         let _ =
                             m.command("af-command", &[FX_LABEL, cmd, &value.to_string(), target]);
                     }

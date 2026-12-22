@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use innertube::models::metadata::ArtistRun;
 use innertube::SongItem;
+use player::TransitionCurves;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
@@ -95,6 +96,9 @@ pub struct Transition {
     pub tempo_match: bool,
     #[serde(default)]
     pub updated_at: i64,
+    /// Shapes the user drew; `None` plays the style as it is.
+    #[serde(default, deserialize_with = "readable", skip_serializing_if = "Option::is_none")]
+    pub curves: Option<TransitionCurves>,
 }
 
 impl Transition {
@@ -117,6 +121,10 @@ fn fade() -> String {
 }
 fn default_duration() -> i64 {
     5000
+}
+/// `None` for curves this version can't read, instead of failing the whole sync over them.
+fn readable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<TransitionCurves>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 fn yes() -> bool {
     true
@@ -1127,13 +1135,17 @@ mod tests {
                 incoming_start_ms: None,
                 tempo_match: true,
                 updated_at: 10,
+                curves: None,
             }],
         );
         save(&d, VIBES_KEY, &vec![json!({"id": "custom_1", "name": "Mine", "updatedAt": 5})]);
         let phone = state(json!({
             "transitions": [
                 {"fromId": "a", "toId": "b", "style": "CUT", "updatedAt": 10},
-                {"fromId": "c", "toId": "d", "style": "WOBBLE", "durationMs": 99_000, "updatedAt": 3}
+                {"fromId": "c", "toId": "d", "style": "WOBBLE", "durationMs": 99_000, "updatedAt": 3},
+                {"fromId": "e", "toId": "f", "updatedAt": 4,
+                 "curves": {"outgoing": {"low": [{"t": 0.45, "v": 1.0}, {"t": 0.5, "v": 0.5}, {"t": 0.55, "v": 0.0}]}}},
+                {"fromId": "g", "toId": "h", "updatedAt": 4, "curves": {"outgoing": {"low": [1, 2]}}}
             ],
             "vibes": [
                 {"id": "custom_2", "name": "New", "scene": {"future": [1, 2]}, "music": {}, "updatedAt": 8},
@@ -1152,6 +1164,11 @@ mod tests {
             (ts[1].style.as_str(), ts[1].duration_ms, ts[1].tempo_match),
             ("FADE", 16000, true)
         );
+        // Curves go back as they came; ones this version can't read leave the style.
+        let curves = serde_json::to_value(&ts[2]).unwrap()["curves"].clone();
+        assert_eq!(curves["outgoing"]["low"][1], json!({"t": 0.5, "v": 0.5}));
+        assert_eq!(ts[3].curves, None);
+        assert!(serde_json::to_value(&ts[3]).unwrap().get("curves").is_none());
         assert_eq!(
             out.vibes,
             [

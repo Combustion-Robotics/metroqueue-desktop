@@ -2,6 +2,7 @@
 	// Two waveform lanes on one time axis: the end of the outgoing song on top, the start of the
 	// incoming one below. What a drag means is in `timeline.ts`; this draws and listens.
 	import type { MixAnalysis, TransitionStyle } from '$lib/api';
+	import { dragPoint, pointAt, type CurveKind, type TransitionCurves } from '$lib/curves';
 	import {
 		axisToX,
 		confidentTempo,
@@ -23,6 +24,11 @@
 		style,
 		snap,
 		playheadMs,
+		curves,
+		curveKind,
+		ownCurves,
+		customizing,
+		oncurves,
 		tailStatus,
 		headStatus,
 		onedit
@@ -32,6 +38,14 @@
 		snap: boolean;
 		/** On the time axis; null while neither song plays. */
 		playheadMs: number | null;
+		curves: TransitionCurves;
+		/** The one drawn. */
+		curveKind: CurveKind;
+		/** False while the curves only stand in for the style. */
+		ownCurves: boolean;
+		/** Its points can be dragged. */
+		customizing: boolean;
+		oncurves: (curves: TransitionCurves) => void;
 		/** Shown in a lane without a waveform. */
 		tailStatus: string | null;
 		headStatus: string | null;
@@ -43,6 +57,9 @@
 	const LANE = (HEIGHT - GAP) / 2;
 	const LOWER = LANE + GAP;
 	const HANDLE_RADIUS = 14;
+	const CURVE_INSET = 4;
+	const CURVE_HEIGHT = LANE - 2 * CURVE_INSET;
+	const POINT_RADIUS = 6;
 	const SNAP_PX = 10;
 	const MIN_BEAT_PX = 6;
 
@@ -66,8 +83,13 @@
 	const headLevels = $derived(levels(model.head));
 
 	// --- pointer ------------------------------------------------------------------------------------
-	let held: { target: Target; x: number; lastX: number; model: Timeline } | null = null;
-	let hover = $state<Target>('pan');
+	type Song = 'outgoing' | 'incoming';
+	const SONGS: Song[] = ['outgoing', 'incoming'];
+	const curveTop = (song: Song) => (song === 'outgoing' ? 0 : LOWER) + CURVE_INSET;
+	type Point = { song: Song; index: number; curves: TransitionCurves };
+	let held: { target: Target; point: Point | null; x: number; y: number; lastX: number; model: Timeline } | null =
+		null;
+	let hover = $state<Target | 'point'>('pan');
 	let dragging = $state(false);
 
 	const at = (e: MouseEvent) => {
@@ -78,22 +100,40 @@
 		const { x, y } = at(e);
 		return hitTest(model, v, x, y >= LOWER, HANDLE_RADIUS);
 	};
+	/** The curve point under the pointer; the gap between the lanes belongs to the handles. */
+	function curvePointAt(e: MouseEvent, v: View): Point | null {
+		const { x, y } = at(e);
+		if (!customizing || (y > LANE && y < LOWER)) return null;
+		const song = y < LOWER ? 'outgoing' : 'incoming';
+		const curve = curves[song][curveKind];
+		const index = pointAt(model, curve, v, x, y, curveTop(song), CURVE_HEIGHT, HANDLE_RADIUS);
+		return index === null ? null : { song, index, curves };
+	}
+	function dragCurve(from: Timeline, { song, index, curves }: Point, dx: number, dy: number, v: View) {
+		const snapMs = snap ? SNAP_PX / v.pxPerMs : 0;
+		const curve = curves[song][curveKind];
+		const outgoing = song === 'outgoing';
+		const moved = dragPoint(from, curve, index, dx / v.pxPerMs, -dy / CURVE_HEIGHT, outgoing, snapMs);
+		oncurves({ ...curves, [song]: { ...curves[song], [curveKind]: moved } });
+	}
 	function down(e: PointerEvent) {
 		if (e.button !== 0 || !view) return;
 		canvas.setPointerCapture(e.pointerId);
 		touched = true;
-		const { x } = at(e);
-		held = { target: targetAt(e, view), x, lastX: x, model };
+		const { x, y } = at(e);
+		held = { target: targetAt(e, view), point: curvePointAt(e, view), x, y, lastX: x, model };
 		dragging = true;
 	}
 	function move(e: PointerEvent) {
 		if (!view) return;
 		if (!held) {
-			hover = targetAt(e, view);
+			hover = curvePointAt(e, view) ? 'point' : targetAt(e, view);
 			return;
 		}
-		const { x } = at(e);
-		if (held.target === 'pan') view = pan(view, model, width, held.lastX - x);
+		const { x, y } = at(e);
+		if (held.point) {
+			if (x !== held.x || y !== held.y) dragCurve(held.model, held.point, x - held.x, y - held.y, view);
+		} else if (held.target === 'pan') view = pan(view, model, width, held.lastX - x);
 		// From where the drag began: adding up steps would never get out of a snap.
 		else if (x !== held.x)
 			onedit(
@@ -115,7 +155,7 @@
 			: zoom(view, model, width, Math.exp(-e.deltaY / 400), at(e).x);
 	}
 	const cursor = $derived(
-		hover === 'pan' || hover === 'incoming' ? (dragging ? 'grabbing' : 'grab') : 'ew-resize'
+		hover === 'point' || hover === 'pan' || hover === 'incoming' ? (dragging ? 'grabbing' : 'grab') : 'ew-resize'
 	);
 
 	// --- drawing ------------------------------------------------------------------------------------
@@ -211,7 +251,7 @@
 			c.fillStyle = color;
 			faded(0.2, () => c.fill());
 		};
-		if (style === 'FILTER' || style === 'RISE') {
+		if (!ownCurves && (style === 'FILTER' || style === 'RISE')) {
 			// The outgoing song loses its lows as the sweep rises.
 			triangle([[x0, LANE], [x1, 0], [x1, LANE]], text);
 			// The incoming song's highs open up, or its bass is held back until the drop.
@@ -228,8 +268,9 @@
 		}
 
 		// The volume of each song: an equal-power fade, as the player plays it.
-		const volume = (top: number, gain: (p: number) => number, color: string) => {
-			const y = (g: number) => top + 4 + (LANE - 8) * (1 - g);
+		const curveY = (song: Song, value: number) => curveTop(song) + CURVE_HEIGHT * (1 - value);
+		const volume = (song: Song, gain: (p: number) => number, color: string) => {
+			const y = (g: number) => curveY(song, g);
 			c.beginPath();
 			c.moveTo(0, y(gain(0)));
 			for (let i = 0; i <= 32; i++) c.lineTo(x0 + ((x1 - x0) * i) / 32, y(gain(i / 32)));
@@ -238,8 +279,25 @@
 			c.lineWidth = 2;
 			c.stroke();
 		};
-		volume(0, (p) => Math.cos((p * Math.PI) / 2), outgoing);
-		volume(LOWER, (p) => Math.sin((p * Math.PI) / 2), incoming);
+		/** A drawn curve, untouched (top) where the song plays on its own. */
+		const drawnCurve = (song: Song, color: string) => {
+			const points = curves[song][curveKind];
+			const pointX = (t: number) => x0 + (x1 - x0) * t;
+			c.beginPath();
+			if (song === 'outgoing') c.moveTo(0, curveY(song, 1));
+			else c.moveTo(x0, curveY(song, points[0].v));
+			for (const p of points) c.lineTo(pointX(p.t), curveY(song, p.v));
+			c.lineTo(x1, curveY(song, points[2].v));
+			if (song === 'incoming') c.lineTo(width, curveY(song, 1));
+			c.strokeStyle = color;
+			c.lineWidth = 2;
+			c.stroke();
+		};
+		const colors = { outgoing, incoming };
+		if (m.cut || (!ownCurves && !customizing && curveKind === 'volume')) {
+			volume('outgoing', (p) => Math.cos((p * Math.PI) / 2), outgoing);
+			volume('incoming', (p) => Math.sin((p * Math.PI) / 2), incoming);
+		} else for (const song of SONGS) drawnCurve(song, colors[song]);
 
 		const handle = (x: number, color: string) => {
 			line(x, 0, HEIGHT, color);
@@ -250,6 +308,18 @@
 		};
 		if (!m.cut) handle(x0, incoming);
 		handle(x1, outgoing);
+
+		if (!customizing) return;
+		for (const song of SONGS)
+			for (const p of curves[song][curveKind]) {
+				c.beginPath();
+				c.arc(x0 + (x1 - x0) * p.t, curveY(song, p.v), POINT_RADIUS, 0, 2 * Math.PI);
+				c.fillStyle = colors[song];
+				c.fill();
+				c.strokeStyle = role('surface');
+				c.lineWidth = 2;
+				c.stroke();
+			}
 	}
 
 	const playheadX = $derived(

@@ -1,5 +1,6 @@
 // The UI's only door to Rust. context/11 UI contract — commands in, events out. The UI never
 // touches YouTube; everything here is a Tauri command or event payload.
+import type { TransitionCurves } from './curves';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { t } from './i18n.svelte';
@@ -489,6 +490,8 @@ export interface CustomTransition {
 	outgoingEndMs: number | null;
 	incomingStartMs: number | null;
 	tempoMatch: boolean;
+	/** Drawn shapes, played instead of the style's own. */
+	curves?: TransitionCurves | null;
 }
 
 export interface MusicalKey {

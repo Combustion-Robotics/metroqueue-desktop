@@ -1,5 +1,6 @@
 //! Real libmpv regressions: fixtures end in signal, not the silence used by the tail tests.
 use super::*;
+use crate::curves::FLAT;
 use std::{collections::HashMap, path::Path, time::Instant};
 
 const RATE: usize = 48_000;
@@ -29,6 +30,10 @@ fn wav(path: &Path, seconds: f64, signal: impl Fn(f64) -> f64) {
         data.extend_from_slice(&value.to_le_bytes());
     }
     std::fs::write(path, data).unwrap();
+}
+
+fn curve(points: [(f64, f64); 3]) -> Curve {
+    points.map(|(t, v)| CurvePoint { t, v })
 }
 
 fn tone(hz: f64, t: f64) -> f64 {
@@ -401,23 +406,31 @@ fn transition_effects_are_accepted_and_retuned_by_mpv() {
     p.load("av://lavfi:sine=f=440:d=30", &HashMap::new(), Some(-3.0), None).unwrap();
     p.play().unwrap();
     wait_for("playback", 5.0, || p.mpv().get_property::<MpvNode>("audio-out-params").is_ok());
-    for style in [Style::Filter, Style::Echo, Style::Rise] {
+    let out = curve([(0.0, 1.0), (0.5, 0.3), (1.0, 0.0)]);
+    let all = SongCurves { volume: FLAT, low: out, mid: out, high: out, filter: out };
+    for (style, curves) in [
+        (Style::Filter, None),
+        (Style::Echo, None),
+        (Style::Rise, None),
+        (Style::Fade, Some(all)),
+        (Style::Echo, Some(all)),
+    ] {
         for outgoing in [true, false] {
-            let fx = Fx { style, outgoing, echo_ms: 375 };
+            let fx = Fx { style, outgoing, echo_ms: 375, curves };
             if fx_graph(fx).is_none() {
-                assert!(fx_commands(style, outgoing, 0.5).is_empty());
+                assert!(fx_commands(fx, 0.5).is_empty());
                 continue;
             }
             set_fx(&p.decks, 0, Some(fx));
             let chain = p.mpv().get_property::<String>("af").unwrap();
             assert!(chain.contains("mixfx") && chain.contains("volume=-3dB"), "{chain}");
             // The graph is built on the next audio frame; commands only reach it from then on.
-            let (target, cmd, value) = fx_commands(style, outgoing, 0.0)[0];
+            let (target, cmd, value) = fx_commands(fx, 0.0)[0];
             wait_for("graph built", 2.0, || {
                 p.mpv().command("af-command", &[FX_LABEL, cmd, &value.to_string(), target]).is_ok()
             });
             for progress in [0.0, 0.5, 1.0] {
-                for (target, cmd, value) in fx_commands(style, outgoing, progress) {
+                for (target, cmd, value) in fx_commands(fx, progress) {
                     p.mpv()
                         .command("af-command", &[FX_LABEL, cmd, &value.to_string(), target])
                         .unwrap_or_else(|e| panic!("{style:?} {cmd}={value}: {e}"));
@@ -433,21 +446,83 @@ fn transition_effects_are_accepted_and_retuned_by_mpv() {
 
 #[test]
 fn effect_envelopes_end_where_they_hand_back() {
-    let f = |style, outgoing, progress| fx_commands(style, outgoing, progress)[0].2;
+    let commands = |style, outgoing, progress| {
+        fx_commands(Fx { style, outgoing, echo_ms: 375, curves: None }, progress)
+    };
+    let f = |style, outgoing, progress| commands(style, outgoing, progress)[0].2;
     // Outgoing filters close in, incoming ones open up to (nearly) nothing.
     assert!(f(Style::Filter, true, 0.0) < f(Style::Filter, true, 1.0));
     assert!((f(Style::Filter, false, 0.9) - 20_000.0).abs() < 1.0);
     // Filter swaps the basslines: the incoming bass is held back until halfway.
-    let bass = |progress| fx_commands(Style::Filter, false, progress)[1].2;
+    let bass = |progress| commands(Style::Filter, false, progress)[1].2;
     assert!((bass(0.0) - 200.0).abs() < 1e-9 && (bass(0.45) - 200.0).abs() < 1e-9);
     assert!((bass(0.55) - 20.0).abs() < 1e-9);
     assert!((f(Style::Rise, false, 0.5) - 250.0).abs() < 1e-9, "bass held back until the drop");
     assert!((f(Style::Rise, false, 0.85) - 20.0).abs() < 1e-9);
-    assert!((fx_commands(Style::Rise, true, 1.0)[1].2 - 1.2589).abs() < 1e-9);
+    assert!((commands(Style::Rise, true, 1.0)[1].2 - 1.2589).abs() < 1e-9);
     // The echo's dry signal is untouched at first and gone by 60%.
     assert_eq!(f(Style::Echo, true, 0.2), 1.0);
     assert_eq!(f(Style::Echo, true, 0.6), 0.0);
-    assert!(fx_commands(Style::Fade, true, 0.5).is_empty());
+    assert!(commands(Style::Fade, true, 0.5).is_empty());
+}
+
+#[test]
+fn curves_drive_only_the_filters_they_change() {
+    let low = curve([(0.0, 1.0), (0.5, 0.5), (1.0, 0.0)]);
+    let fx = |style, outgoing, curves| Fx { style, outgoing, echo_ms: 375, curves: Some(curves) };
+    let eq = SongCurves { low, ..SongCurves::default() };
+    assert_eq!(fx_commands(fx(Style::Fade, true, eq), 0.5), [("bass@low", "g", -13.0)]);
+    let sweep = SongCurves { filter: low, ..SongCurves::default() };
+    let (target, _, hz) = fx_commands(fx(Style::Fade, true, sweep), 1.0)[0];
+    assert_eq!((target, hz.round()), ("highpass@sweep", 1_500.0));
+    let (target, _, hz) = fx_commands(fx(Style::Fade, false, sweep), 1.0)[0];
+    assert_eq!((target, hz.round()), ("lowpass@sweep", 400.0));
+    // Curves replace the style's own shapes, but an echo keeps echoing.
+    assert!(fx_graph(fx(Style::Filter, true, SongCurves::default())).is_none());
+    let echo = fx_graph(fx(Style::Echo, true, eq)).unwrap();
+    assert!(echo.contains("bass@low") && echo.contains("aecho"), "{echo}");
+    assert!(fx_graph(fx(Style::Echo, false, SongCurves::default())).is_none());
+}
+
+#[test]
+fn volume_curves_replace_the_equal_power_fade() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("outgoing.wav");
+    let second = dir.path().join("incoming.wav");
+    wav(&first, 6.0, |t| tone(440.0, t));
+    wav(&second, 6.0, |t| tone(880.0, t));
+    let p = Player::new(dir.path().to_str().unwrap()).unwrap();
+    let incoming = p.idle_mpv().unwrap();
+    for m in [p.mpv(), incoming.as_ref()] {
+        m.set_property("ao", "null").unwrap();
+        m.set_property("ao-null-untimed", false).unwrap();
+    }
+    p.set_volume(100).unwrap();
+    p.set_crossfade(Some(5.0));
+    p.load(first.to_str().unwrap(), &HashMap::new(), None, None).unwrap();
+    p.enqueue(second.to_str().unwrap()).unwrap();
+    // The outgoing song stays full, the incoming one comes in at the very end.
+    let late = curve([(0.0, 0.0), (0.9, 0.0), (1.0, 1.0)]);
+    p.set_transition(Some(Transition {
+        start: Some(1.0),
+        fade: 1.0,
+        curves: Some(TransitionCurves {
+            outgoing: SongCurves::default(),
+            incoming: SongCurves { volume: late, ..SongCurves::default() },
+        }),
+        ..Transition::default()
+    }));
+    wait_for("incoming preload", 5.0, || p.decks.preloaded.load(Ordering::Acquire));
+    p.play().unwrap();
+    wait_for("planned start", 5.0, || p.decks.fading.load(Ordering::Acquire));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(p.decks.fading.load(Ordering::Acquire));
+    let out = p.decks.mpv(0).unwrap();
+    assert!((out.get_property::<f64>("volume").unwrap() - 100.0).abs() < 0.01);
+    assert!(incoming.get_property::<f64>("volume").unwrap() < 0.01);
+    wait_for("fade end", 3.0, || !p.decks.fading.load(Ordering::Acquire));
+    assert!((incoming.get_property::<f64>("volume").unwrap() - 100.0).abs() < 0.01);
+    p.stop().unwrap();
 }
 
 #[test]

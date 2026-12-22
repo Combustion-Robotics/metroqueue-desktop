@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::mqsync::Transition as CustomTransition;
-use player::Style;
+use player::{Style, TransitionCurves};
 
 /// How the engine moves from the current track into the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -21,6 +21,8 @@ pub struct TransitionPlan {
     pub echo_delay_ms: Option<i64>,
     /// Speed of the incoming track during the overlap (tempo match).
     pub incoming_speed: f64,
+    /// Shapes the user drew, instead of the style's own.
+    pub curves: Option<TransitionCurves>,
 }
 
 /// Overlap a late plan must keep to still play (MetroQueue's `TransitionPlan.MIN_LATE_DURATION_MS`).
@@ -305,6 +307,7 @@ pub fn smart_mix(
             style: chosen,
             echo_delay_ms: None,
             incoming_speed: 1.0,
+            curves: None,
         };
         // Nothing overlaps, so the tempos don't meet.
         let reason = SmartMixReason {
@@ -363,6 +366,7 @@ pub fn smart_mix(
         style: chosen,
         echo_delay_ms: echo_delay_ms(outgoing),
         incoming_speed,
+        curves: None,
     };
     let tempo = if tempo_match && incoming_speed != 1.0 {
         Some(TempoFit::Matched)
@@ -481,6 +485,7 @@ pub fn custom(
             style,
             echo_delay_ms: None,
             incoming_speed: 1.0,
+            curves: None,
         });
     }
     let duration_ms = transition.duration_ms.clamp(CUSTOM_MIN_MS, CUSTOM_MAX_MS);
@@ -496,6 +501,7 @@ pub fn custom(
         style,
         echo_delay_ms: tail.and_then(echo_delay_ms),
         incoming_speed: nudge_speed(ratio),
+        curves: transition.curves,
     })
 }
 
@@ -765,6 +771,7 @@ mod tests {
             style: Style::Filter,
             echo_delay_ms: None,
             incoming_speed: 1.0,
+            curves: None,
         }
     }
 
@@ -899,6 +906,7 @@ mod tests {
             incoming_start_ms: None,
             tempo_match: true,
             updated_at: 0,
+            curves: None,
         }
     }
 
@@ -916,6 +924,10 @@ mod tests {
         assert_eq!(plan.duration_ms, 6_000);
         assert_eq!(plan.incoming_start_ms, Some(12_000));
         assert_eq!(plan.style, Style::Filter);
+        assert_eq!(plan.curves, None);
+        let curves = Some(player::TransitionCurves::default());
+        let drawn = CustomTransition { curves, ..t };
+        assert_eq!(custom(&drawn, TRACK_MS, None, None, true).unwrap().curves, curves);
     }
 
     #[test]
